@@ -2,6 +2,30 @@
  * lib/canvasRenderer.js
  * Pure canvas drawing functions. No React, no store — receives all data as arguments.
  */
+import { getAnimatedFrameAtTime } from './animatedImage';
+
+function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true) {
+  if (mediaType === 'image') {
+    if (animated?.isAnimated) {
+      const frame = getAnimatedFrameAtTime(animated, curTime, loopEnabled);
+      if (frame) return frame;
+    }
+    if (imageEl?.src && imageEl.complete && imageEl.naturalWidth > 0) {
+      return imageEl;
+    }
+  } else if (mediaType === 'video') {
+    if (videoEl?.src && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
+      return videoEl;
+    }
+  }
+  return null;
+}
+
+function getSourceDimensions(source, fallbackW, fallbackH) {
+  const sw = source.naturalWidth || source.videoWidth || source.width || fallbackW;
+  const sh = source.naturalHeight || source.videoHeight || source.height || fallbackH;
+  return { sw, sh };
+}
 
 // ── Fog particles (module-level singleton) ────────────────────────────────────
 const fogParticles = [];
@@ -143,31 +167,24 @@ function drawBackground(ctx, w, h, curTime, visuals, media) {
   }
 
   let loaded = false;
+  const bgSource = resolveDrawableMedia(
+    media.bgMediaType,
+    media.bgImage,
+    media.bgVideo,
+    media.bgAnimated,
+    curTime,
+    media.bgMediaLoop !== false
+  );
 
-  if (media.bgMediaType === 'image' && media.bgImage?.src) {
+  if (bgSource) {
     loaded = true;
     if (visuals.bgBlur > 0) {
       ctx.filter = `blur(${visuals.bgBlur}px)`;
       const b = visuals.bgBlur * 2;
-      ctx.drawImage(media.bgImage, -b, -b, w + b * 2, h + b * 2);
+      ctx.drawImage(bgSource, -b, -b, w + b * 2, h + b * 2);
       ctx.filter = 'none';
     } else {
-      ctx.drawImage(media.bgImage, 0, 0, w, h);
-    }
-  } else if (
-    media.bgMediaType === 'video' &&
-    media.bgVideo?.src &&
-    !media.bgVideo.paused &&
-    media.bgVideo.readyState >= 2
-  ) {
-    loaded = true;
-    if (visuals.bgBlur > 0) {
-      ctx.filter = `blur(${visuals.bgBlur}px)`;
-      const b = visuals.bgBlur * 2;
-      ctx.drawImage(media.bgVideo, -b, -b, w + b * 2, h + b * 2);
-      ctx.filter = 'none';
-    } else {
-      ctx.drawImage(media.bgVideo, 0, 0, w, h);
+      ctx.drawImage(bgSource, 0, 0, w, h);
     }
   }
 
@@ -273,25 +290,24 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
   ctx.save();
   let loaded = false;
   const isFull = visuals.mainFullEnabled === true;
+  const mainSource = resolveDrawableMedia(
+    media.mainMediaType,
+    media.mainImage,
+    media.mainVideo,
+    media.mainAnimated,
+    curTime,
+    media.mainMediaLoop !== false
+  );
 
   ctx.save();
   if (isFull) {
-    if (media.mainMediaType === 'image' && media.mainImage?.src) {
+    if (mainSource) {
       loaded = true;
-      const imgW = media.mainImage.naturalWidth || size;
-      const imgH = media.mainImage.naturalHeight || size;
-      const scale = size / Math.max(imgW, imgH);
+      const { sw, sh } = getSourceDimensions(mainSource, size, size);
+      const scale = size / Math.max(sw, sh);
       ctx.translate(mainXPixel, mainYPixel);
       ctx.rotate(rotationAngle);
-      ctx.drawImage(media.mainImage, -(imgW * scale) / 2, -(imgH * scale) / 2, imgW * scale, imgH * scale);
-    } else if (media.mainMediaType === 'video' && media.mainVideo?.src && !media.mainVideo.paused && media.mainVideo.readyState >= 2) {
-      loaded = true;
-      const vW = media.mainVideo.videoWidth || size;
-      const vH = media.mainVideo.videoHeight || size;
-      const scale = size / Math.max(vW, vH);
-      ctx.translate(mainXPixel, mainYPixel);
-      ctx.rotate(rotationAngle);
-      ctx.drawImage(media.mainVideo, -(vW * scale) / 2, -(vH * scale) / 2, vW * scale, vH * scale);
+      ctx.drawImage(mainSource, -(sw * scale) / 2, -(sh * scale) / 2, sw * scale, sh * scale);
     }
   } else {
     ctx.beginPath();
@@ -302,16 +318,11 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
     }
     ctx.clip();
 
-    if (media.mainMediaType === 'image' && media.mainImage?.src) {
+    if (mainSource) {
       loaded = true;
       ctx.translate(mainXPixel, mainYPixel);
       ctx.rotate(rotationAngle);
-      drawCover(ctx, media.mainImage, -size / 2, -size / 2, size, size);
-    } else if (media.mainMediaType === 'video' && media.mainVideo?.src && !media.mainVideo.paused && media.mainVideo.readyState >= 2) {
-      loaded = true;
-      ctx.translate(mainXPixel, mainYPixel);
-      ctx.rotate(rotationAngle);
-      drawCover(ctx, media.mainVideo, -size / 2, -size / 2, size, size);
+      drawCover(ctx, mainSource, -size / 2, -size / 2, size, size);
     }
   }
   ctx.restore();
@@ -936,8 +947,8 @@ function drawHighlightedText(ctx, text, x, y, fontSize, baseColor, rules = [], s
 }
 
 function drawCover(ctx, source, dx, dy, dw, dh) {
-  const sw = source.naturalWidth || source.videoWidth || dw;
-  const sh = source.naturalHeight || source.videoHeight || dh;
+  const sw = source.naturalWidth || source.videoWidth || source.width || dw;
+  const sh = source.naturalHeight || source.videoHeight || source.height || dh;
   if (!sw || !sh) { ctx.drawImage(source, dx, dy, dw, dh); return; }
   const scale = Math.max(dw / sw, dh / sh);
   const scaledW = sw * scale;

@@ -12,6 +12,7 @@ import { useExport } from './hooks/useExport';
 import { buildLyricsFromRaw, findFirstUnsyncedIndex } from './lib/lyricsParser';
 import { loadFileFromIDB, getAllKeysFromIDB } from './lib/idb';
 import { resetScrollY } from './lib/canvasRenderer';
+import { isPotentiallyAnimatedImage, decodeAnimatedImage, disposeAnimatedImage } from './lib/animatedImage';
 
 import Header from './components/Header';
 import LeftSidebar from './components/LeftSidebar';
@@ -30,11 +31,17 @@ export default function App() {
   // Media element refs (passed into canvas renderer)
   const mediaRefs = {
     bgImage: useRef(new Image()),
-    bgVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true })),
-    bgMediaType: useRef('image'),
+    bgAnimated: useRef(null),
+    bgVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' })),
+    bgVideoFile: useRef(null),
+    bgLoadToken: useRef(0),
+    bgMediaType: useRef(useAppStore.getState().bgMediaType || 'default'),
     mainImage: useRef(new Image()),
-    mainVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true })),
-    mainMediaType: useRef('image'),
+    mainAnimated: useRef(null),
+    mainVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' })),
+    mainVideoFile: useRef(null),
+    mainLoadToken: useRef(0),
+    mainMediaType: useRef(useAppStore.getState().mainMediaType || 'default'),
     pipImages: useRef({}),
   };
 
@@ -76,27 +83,112 @@ export default function App() {
   useEffect(() => {
     const restoreMedia = async () => {
       try {
+        const st = useAppStore.getState();
+        const setMediaInfo = st.setMediaInfo;
+
         const audioFile = await loadFileFromIDB('audio');
-        if (audioFile) loadAudioFile(audioFile);
+        if (audioFile) {
+          loadAudioFile(audioFile);
+          setMediaInfo({ audio: audioFile.name });
+        }
 
         const bgImg = await loadFileFromIDB('bg_image');
-        if (bgImg) { mediaRefs.bgImage.current.src = URL.createObjectURL(bgImg); mediaRefs.bgMediaType.current = 'image'; }
+        if (bgImg) {
+          mediaRefs.bgImage.current.src = URL.createObjectURL(bgImg);
+          setMediaInfo({ bgImage: bgImg.name, bgIsAnimated: false });
+          if (isPotentiallyAnimatedImage(bgImg)) {
+            const token = ++mediaRefs.bgLoadToken.current;
+            decodeAnimatedImage(bgImg).then((decoded) => {
+              if (token !== mediaRefs.bgLoadToken.current) {
+                disposeAnimatedImage(decoded);
+                return;
+              }
+              if (decoded?.isAnimated) {
+                disposeAnimatedImage(mediaRefs.bgAnimated.current);
+                mediaRefs.bgAnimated.current = decoded;
+                setMediaInfo({
+                  bgImage: `${bgImg.name} (GIF động • ${decoded.frameCount} frames • ${decoded.totalDuration.toFixed(1)}s)`,
+                  bgIsAnimated: true,
+                });
+              }
+            }).catch(() => {});
+          }
+        }
 
         const bgVid = await loadFileFromIDB('bg_video');
         if (bgVid) {
           const v = mediaRefs.bgVideo.current;
-          v.src = URL.createObjectURL(bgVid); v.load(); v.play().catch(() => {});
-          mediaRefs.bgMediaType.current = 'video';
+          mediaRefs.bgVideoFile.current = bgVid;
+          v.loop = st.bgMediaLoop !== false;
+          v.src = URL.createObjectURL(bgVid);
+          v.addEventListener('loadedmetadata', () => {
+            const durText = Number.isFinite(v.duration) && v.duration > 0 ? ` (${v.duration.toFixed(1)}s)` : '';
+            setMediaInfo({ bgVideo: `${bgVid.name}${durText}`, hasBgVideo: true });
+            try { v.currentTime = 0; } catch { /* ignore */ }
+          }, { once: true });
+          v.load();
+          setMediaInfo({ bgVideo: bgVid.name, hasBgVideo: true });
         }
 
         const mainImg = await loadFileFromIDB('main_image');
-        if (mainImg) { mediaRefs.mainImage.current.src = URL.createObjectURL(mainImg); mediaRefs.mainMediaType.current = 'image'; }
+        if (mainImg) {
+          mediaRefs.mainImage.current.src = URL.createObjectURL(mainImg);
+          setMediaInfo({ mainImage: mainImg.name, mainIsAnimated: false });
+          if (isPotentiallyAnimatedImage(mainImg)) {
+            const token = ++mediaRefs.mainLoadToken.current;
+            decodeAnimatedImage(mainImg).then((decoded) => {
+              if (token !== mediaRefs.mainLoadToken.current) {
+                disposeAnimatedImage(decoded);
+                return;
+              }
+              if (decoded?.isAnimated) {
+                disposeAnimatedImage(mediaRefs.mainAnimated.current);
+                mediaRefs.mainAnimated.current = decoded;
+                setMediaInfo({
+                  mainImage: `${mainImg.name} (GIF động • ${decoded.frameCount} frames • ${decoded.totalDuration.toFixed(1)}s)`,
+                  mainIsAnimated: true,
+                });
+              }
+            }).catch(() => {});
+          }
+        }
 
         const mainVid = await loadFileFromIDB('main_video');
         if (mainVid) {
           const v = mediaRefs.mainVideo.current;
-          v.src = URL.createObjectURL(mainVid); v.load(); v.play().catch(() => {});
-          mediaRefs.mainMediaType.current = 'video';
+          mediaRefs.mainVideoFile.current = mainVid;
+          v.loop = st.mainMediaLoop !== false;
+          v.src = URL.createObjectURL(mainVid);
+          v.addEventListener('loadedmetadata', () => {
+            const durText = Number.isFinite(v.duration) && v.duration > 0 ? ` (${v.duration.toFixed(1)}s)` : '';
+            setMediaInfo({ mainVideo: `${mainVid.name}${durText}`, hasMainVideo: true });
+            try { v.currentTime = 0; } catch { /* ignore */ }
+          }, { once: true });
+          v.load();
+          setMediaInfo({ mainVideo: mainVid.name, hasMainVideo: true });
+        }
+
+        // Resolve active media types cleanly (respecting saved selection & migrating legacy sessions)
+        let resolvedBgType = st.bgMediaType || 'default';
+        if (resolvedBgType === 'video' && !bgVid) resolvedBgType = bgImg ? 'image' : 'default';
+        else if (resolvedBgType === 'image' && !bgImg) resolvedBgType = bgVid ? 'video' : 'default';
+        else if (resolvedBgType === 'default') {
+          if (bgVid) resolvedBgType = 'video';
+          else if (bgImg) resolvedBgType = 'image';
+        }
+
+        let resolvedMainType = st.mainMediaType || 'default';
+        if (resolvedMainType === 'video' && !mainVid) resolvedMainType = mainImg ? 'image' : 'default';
+        else if (resolvedMainType === 'image' && !mainImg) resolvedMainType = mainVid ? 'video' : 'default';
+        else if (resolvedMainType === 'default') {
+          if (mainVid) resolvedMainType = 'video';
+          else if (mainImg) resolvedMainType = 'image';
+        }
+
+        mediaRefs.bgMediaType.current = resolvedBgType;
+        mediaRefs.mainMediaType.current = resolvedMainType;
+        if (resolvedBgType !== st.bgMediaType || resolvedMainType !== st.mainMediaType) {
+          st.set({ bgMediaType: resolvedBgType, mainMediaType: resolvedMainType });
         }
 
         const keys = await getAllKeysFromIDB();
@@ -242,9 +334,17 @@ export default function App() {
           if (t < start) audio.currentTime = start - offset;
           audio.play();
           PlaybackControls._setIsPlaying?.(true);
+          if ((st.bgMediaType || mediaRefs.bgMediaType.current) === 'video' && mediaRefs.bgVideo.current?.src) {
+            mediaRefs.bgVideo.current.play().catch(() => {});
+          }
+          if ((st.mainMediaType || mediaRefs.mainMediaType.current) === 'video' && mediaRefs.mainVideo.current?.src) {
+            mediaRefs.mainVideo.current.play().catch(() => {});
+          }
         } else {
           audio.pause();
           PlaybackControls._setIsPlaying?.(false);
+          if (mediaRefs.bgVideo.current) mediaRefs.bgVideo.current.pause();
+          if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
         }
       }
     };
@@ -256,6 +356,10 @@ export default function App() {
   const handleReset = () => {
     if (!window.confirm('Cài lại toàn bộ thông số mặc định? Dữ liệu hiện tại sẽ bị xóa.')) return;
     resetToDefaults();
+    mediaRefs.bgMediaType.current = 'default';
+    mediaRefs.mainMediaType.current = 'default';
+    if (mediaRefs.bgVideo.current) mediaRefs.bgVideo.current.pause();
+    if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
     updateCanvasSize();
     showToast('Đã cài lại mặc định.', 'info');
   };

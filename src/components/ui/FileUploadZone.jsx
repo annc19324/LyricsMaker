@@ -29,7 +29,11 @@ export default function FileUploadZone({ id, accept, icon, label, fileInfo, onFi
         type="file"
         accept={accept}
         className="file-input-hidden"
-        onChange={(e) => { const f = e.target.files?.[0]; if (f) onFile(f); }}
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) onFile(f);
+          e.target.value = '';
+        }}
       />
     </div>
   );

@@ -102,6 +102,10 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
   activeRightTab: 'tab-lyrics-input',
   previewOffset: 0,      // in milliseconds
   exportOffset: 0,       // in milliseconds
+  bgMediaType: 'default',   // 'default' | 'image' | 'video' | 'none'
+  mainMediaType: 'default', // 'default' | 'image' | 'video' | 'none'
+  bgMediaLoop: true,        // auto-loop bg video/GIF when shorter than music
+  mainMediaLoop: true,      // auto-loop main video/GIF when shorter than music
 };
 
 // ── localStorage helpers ──────────────────────────────────────────────────────
@@ -127,7 +131,8 @@ function persistGlobal(state) {
     'songTitle','songArtist','songChannel','rawLyrics','audioStart','audioEnd',
     'fadeIn','fadeOut','volume','activeRatio','previewZoom','timings','endTimings',
     'highlightRules','markKeys','activeLeftTab','activeRightTab',
-    'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips'
+    'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
+    'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop'
   ];
   const payload = {};
   keys.forEach((k) => { payload[k] = rest[k]; });
@@ -149,8 +154,23 @@ const useAppStore = create((set, get) => ({
   currentTime: 0,
   duration: 0,
   debugMode: false,      // canvas debug overlay
+  mediaInfo: {
+    audio: 'Đang dùng nhạc demo mặc định',
+    bgImage: 'Mặc định: Gradient tối',
+    bgVideo: 'Chưa có video nền',
+    mainImage: 'Mặc định: Đĩa Vinyl',
+    mainVideo: 'Chưa có video chính',
+    hasMainVideo: false,
+    hasBgVideo: false,
+    mainIsAnimated: false,
+    bgIsAnimated: false,
+  },
 
   // ---- actions ----
+  setMediaInfo(partial) {
+    set((s) => ({ mediaInfo: { ...s.mediaInfo, ...partial } }));
+  },
+
   set(partial) {
     set(partial);
     const next = { ...get(), ...partial };

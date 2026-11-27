@@ -5,6 +5,7 @@
 import { useEffect, useRef, useCallback } from 'react';
 import useAppStore from '../store/useAppStore';
 import { renderFrame, initFogParticles, initFireflyParticles, resetScrollY } from '../lib/canvasRenderer';
+import { syncVideoForPreview } from '../lib/videoSync';
 
 export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
   const rafRef = useRef(null);
@@ -84,21 +85,25 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
         const visuals = state.visuals[state.activeRatio];
 
         // ── Source of truth: audio.currentTime (adjusted by previewOffset) ──────
-        const curTime = audio.currentTime + (state.previewOffset || 0) / 1000;
+        const curTime = Math.max(0, audio.currentTime + (state.previewOffset || 0) / 1000);
+        const isAudioPlaying = !audio.paused && !audio.ended;
+        const bgMediaType = state.bgMediaType || mediaRefs.bgMediaType.current;
+        const mainMediaType = state.mainMediaType || mediaRefs.mainMediaType.current;
+        const bgLoop = state.bgMediaLoop !== false;
+        const mainLoop = state.mainMediaLoop !== false;
 
-        // Sync background video if it drifts by more than 0.15s
-        if (mediaRefs.bgMediaType.current === 'video' && mediaRefs.bgVideo.current) {
-          const bgVid = mediaRefs.bgVideo.current;
-          if (Math.abs(bgVid.currentTime - curTime) > 0.15) {
-            bgVid.currentTime = curTime;
-          }
+        // Sync background video (with automatic looping & play/pause alignment)
+        if (bgMediaType === 'video' && mediaRefs.bgVideo.current?.src) {
+          syncVideoForPreview(mediaRefs.bgVideo.current, curTime, isAudioPlaying, bgLoop);
+        } else if (mediaRefs.bgVideo.current && !mediaRefs.bgVideo.current.paused) {
+          mediaRefs.bgVideo.current.pause();
         }
-        // Sync main video if it drifts by more than 0.15s
-        if (mediaRefs.mainMediaType.current === 'video' && mediaRefs.mainVideo.current) {
-          const mainVid = mediaRefs.mainVideo.current;
-          if (Math.abs(mainVid.currentTime - curTime) > 0.15) {
-            mainVid.currentTime = curTime;
-          }
+
+        // Sync main video (with automatic looping & play/pause alignment)
+        if (mainMediaType === 'video' && mediaRefs.mainVideo.current?.src) {
+          syncVideoForPreview(mediaRefs.mainVideo.current, curTime, isAudioPlaying, mainLoop);
+        } else if (mediaRefs.mainVideo.current && !mediaRefs.mainVideo.current.paused) {
+          mediaRefs.mainVideo.current.pause();
         }
 
         const audioLevel = getAudioData ? getAudioData() : { beat: 0, volume: 0 };
@@ -111,11 +116,15 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
           state.lyrics,
           {
             bgImage: mediaRefs.bgImage.current,
+            bgAnimated: mediaRefs.bgAnimated?.current || null,
             bgVideo: mediaRefs.bgVideo.current,
-            bgMediaType: mediaRefs.bgMediaType.current,
+            bgMediaType,
+            bgMediaLoop: bgLoop,
             mainImage: mediaRefs.mainImage.current,
+            mainAnimated: mediaRefs.mainAnimated?.current || null,
             mainVideo: mediaRefs.mainVideo.current,
-            mainMediaType: mediaRefs.mainMediaType.current,
+            mainMediaType,
+            mainMediaLoop: mainLoop,
             pipImages: mediaRefs.pipImages.current,
           },
           state.highlightRules,

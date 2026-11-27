@@ -57,8 +57,14 @@ export default function PlaybackControls({ audioRef, initAudioContext, onMarkTim
       if (t < start) audio.currentTime = start - offset;
       audio.play();
       setIsPlaying(true);
-      if (mediaRefs?.bgVideo?.current) mediaRefs.bgVideo.current.play().catch(() => {});
-      if (mediaRefs?.mainVideo?.current) mediaRefs.mainVideo.current.play().catch(() => {});
+      const activeBgType = state.bgMediaType || mediaRefs?.bgMediaType?.current;
+      const activeMainType = state.mainMediaType || mediaRefs?.mainMediaType?.current;
+      if (activeBgType === 'video' && mediaRefs?.bgVideo?.current?.src) {
+        mediaRefs.bgVideo.current.play().catch(() => {});
+      }
+      if (activeMainType === 'video' && mediaRefs?.mainVideo?.current?.src) {
+        mediaRefs.mainVideo.current.play().catch(() => {});
+      }
     } else {
       audio.pause();
       setIsPlaying(false);

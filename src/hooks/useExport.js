@@ -10,6 +10,7 @@
 import { useRef, useCallback, useState } from 'react';
 import useAppStore from '../store/useAppStore';
 import { renderFrame, resetScrollY } from '../lib/canvasRenderer';
+import { ensureVideoReady, seekVideoForExport } from '../lib/videoSync';
 import { showToast } from '../components/ui/Toast';
 
 export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef) {
@@ -142,15 +143,37 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       const ctx2d = canvas.getContext('2d');
       const visuals = state.visuals[state.activeRatio];
       const meta = { songTitle: state.songTitle, songArtist: state.songArtist, songChannel: state.songChannel };
+      const bgMediaType = state.bgMediaType || mediaRefs.bgMediaType.current;
+      const mainMediaType = state.mainMediaType || mediaRefs.mainMediaType.current;
+      const bgMediaLoop = state.bgMediaLoop !== false;
+      const mainMediaLoop = state.mainMediaLoop !== false;
       const media = {
         bgImage: mediaRefs.bgImage.current,
+        bgAnimated: mediaRefs.bgAnimated?.current || null,
         bgVideo: mediaRefs.bgVideo.current,
-        bgMediaType: mediaRefs.bgMediaType.current,
+        bgMediaType,
+        bgMediaLoop,
         mainImage: mediaRefs.mainImage.current,
+        mainAnimated: mediaRefs.mainAnimated?.current || null,
         mainVideo: mediaRefs.mainVideo.current,
-        mainMediaType: mediaRefs.mainMediaType.current,
+        mainMediaType,
+        mainMediaLoop,
         pipImages: mediaRefs.pipImages.current,
       };
+
+      // Pause active videos and ensure metadata is loaded before frame-by-frame seek
+      const readyPromises = [];
+      if (bgMediaType === 'video' && media.bgVideo?.src) {
+        media.bgVideo.pause();
+        readyPromises.push(ensureVideoReady(media.bgVideo));
+      }
+      if (mainMediaType === 'video' && media.mainVideo?.src) {
+        media.mainVideo.pause();
+        readyPromises.push(ensureVideoReady(media.mainVideo));
+      }
+      if (readyPromises.length > 0) {
+        await Promise.all(readyPromises);
+      }
 
       const volumeFactor = parseFloat(state.volume) / 100;
       const fadeIn = parseFloat(state.fadeIn) || 0;
@@ -232,28 +255,16 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
 
         const t = Math.max(0, trimStart + frame / fps + (state.exportOffset || 0) / 1000);
 
-        // Sync video times to render timestamp 't' so export frames are correct
-        if (media.bgMediaType === 'video' && media.bgVideo) {
-          media.bgVideo.currentTime = t;
-          await new Promise((resolve) => {
-            const onSeeked = () => {
-              media.bgVideo.removeEventListener('seeked', onSeeked);
-              resolve();
-            };
-            media.bgVideo.addEventListener('seeked', onSeeked);
-            setTimeout(onSeeked, 80);
-          });
+        // Sync video times to render timestamp 't' (looping seamlessly if shorter than audio)
+        const seekTasks = [];
+        if (media.bgMediaType === 'video' && media.bgVideo?.src) {
+          seekTasks.push(seekVideoForExport(media.bgVideo, t, media.bgMediaLoop));
         }
-        if (media.mainMediaType === 'video' && media.mainVideo) {
-          media.mainVideo.currentTime = t;
-          await new Promise((resolve) => {
-            const onSeeked = () => {
-              media.mainVideo.removeEventListener('seeked', onSeeked);
-              resolve();
-            };
-            media.mainVideo.addEventListener('seeked', onSeeked);
-            setTimeout(onSeeked, 80);
-          });
+        if (media.mainMediaType === 'video' && media.mainVideo?.src) {
+          seekTasks.push(seekVideoForExport(media.mainVideo, t, media.mainMediaLoop));
+        }
+        if (seekTasks.length > 0) {
+          await Promise.all(seekTasks);
         }
 
         // Draw frame with audio-reactive level

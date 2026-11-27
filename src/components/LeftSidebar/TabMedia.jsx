@@ -1,13 +1,25 @@
 /**
  * components/LeftSidebar/TabMedia.jsx
- * Song info + audio + background + main media upload.
+ * Song info + audio + background + main media (image / animated GIF / video) upload.
  */
 import { useState, useEffect } from 'react';
 import useAppStore from '../../store/useAppStore';
 import FileUploadZone from '../ui/FileUploadZone';
 import SliderRow from '../ui/SliderRow';
 import ToggleRow from '../ui/ToggleRow';
+import { showToast } from '../ui/Toast';
 import { saveFileToIDB, loadFileFromIDB, removeFileFromIDB, getAllKeysFromIDB } from '../../lib/idb';
+import { isPotentiallyAnimatedImage, decodeAnimatedImage, disposeAnimatedImage } from '../../lib/animatedImage';
+
+function revokeBlobUrl(url) {
+  if (url && typeof url === 'string' && url.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(url);
+    } catch {
+      // ignore revoke errors
+    }
+  }
+}
 
 export default function TabMedia({ mediaRefs, loadAudioFile }) {
   const songTitle = useAppStore((s) => s.songTitle);
@@ -19,52 +31,30 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
   const fadeOut = useAppStore((s) => s.fadeOut);
   const previewOffset = useAppStore((s) => s.previewOffset);
   const exportOffset = useAppStore((s) => s.exportOffset);
+  const bgMediaType = useAppStore((s) => s.bgMediaType);
+  const mainMediaType = useAppStore((s) => s.mainMediaType);
+  const bgMediaLoop = useAppStore((s) => s.bgMediaLoop);
+  const mainMediaLoop = useAppStore((s) => s.mainMediaLoop);
+  const mediaInfo = useAppStore((s) => s.mediaInfo);
+  const setMediaInfo = useAppStore((s) => s.setMediaInfo);
   const set = useAppStore((s) => s.set);
 
-  const [bgType, setBgType] = useState('image');
-  const [mainType, setMainType] = useState('image');
-  const [audioInfo, setAudioInfo] = useState('Đang dùng nhạc demo mặc định');
-  const [bgImageInfo, setBgImageInfo] = useState('Mặc định: Gradient tối');
-  const [bgVideoInfo, setBgVideoInfo] = useState('Chưa có video nền');
-  const [mainImageInfo, setMainImageInfo] = useState('Mặc định: Đĩa Vinyl');
-  const [mainVideoInfo, setMainVideoInfo] = useState('Chưa có video chính');
   const [pipNames, setPipNames] = useState({});
 
-  const v = useAppStore((s) => s.visuals[s.activeRatio]);
   const pips = useAppStore((s) => s.pips);
   const addPip = useAppStore((s) => s.addPip);
   const updatePip = useAppStore((s) => s.updatePip);
   const removePip = useAppStore((s) => s.removePip);
-  const setVisual = useAppStore((s) => s.setVisual);
-  const sv = (key, val) => setVisual(key, val);
 
-  // Load actual file names from IndexedDB on mount to keep labels accurate
+  const bgTab = bgMediaType === 'video' ? 'video' : 'image';
+  const mainTab = mainMediaType === 'video' ? 'video' : 'image';
+
+  // Load PIP filenames from IndexedDB on mount
   useEffect(() => {
-    const restoreLabels = async () => {
+    const restorePipLabels = async () => {
       try {
-        const audioFile = await loadFileFromIDB('audio');
-        if (audioFile) setAudioInfo(audioFile.name);
-
-        const bgImg = await loadFileFromIDB('bg_image');
-        if (bgImg) setBgImageInfo(bgImg.name);
-
-        const bgVid = await loadFileFromIDB('bg_video');
-        if (bgVid) {
-          setBgVideoInfo(bgVid.name);
-          setBgType('video');
-        }
-
-        const mainImg = await loadFileFromIDB('main_image');
-        if (mainImg) setMainImageInfo(mainImg.name);
-
-        const mainVid = await loadFileFromIDB('main_video');
-        if (mainVid) {
-          setMainVideoInfo(mainVid.name);
-          setMainType('video');
-        }
-
         const keys = await getAllKeysFromIDB();
-        const pipKeys = keys.filter(k => k.startsWith('pip_image_'));
+        const pipKeys = keys.filter((k) => k.startsWith('pip_image_'));
         const newPipNames = {};
         for (const k of pipKeys) {
           const pipImg = await loadFileFromIDB(k);
@@ -74,132 +64,332 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
         }
         setPipNames(newPipNames);
       } catch (e) {
-        console.warn('TabMedia label restore failed:', e);
+        console.warn('TabMedia PIP label restore failed:', e);
       }
     };
-    restoreLabels();
+    restorePipLabels();
   }, []);
 
   const handleAudio = (file) => {
-    setAudioInfo(file.name);
+    setMediaInfo({ audio: file.name });
     loadAudioFile(file);
     saveFileToIDB('audio', file).catch(() => {});
   };
 
   const handleBgImage = (file) => {
-    setBgImageInfo(file.name);
+    if (file.type?.startsWith('video/')) {
+      handleBgVideo(file);
+      return;
+    }
+
+    const oldSrc = mediaRefs.bgImage.current.src;
     const url = URL.createObjectURL(file);
     mediaRefs.bgImage.current.src = url;
+    revokeBlobUrl(oldSrc);
+
+    disposeAnimatedImage(mediaRefs.bgAnimated.current);
+    mediaRefs.bgAnimated.current = null;
+    if (mediaRefs.bgVideo.current) mediaRefs.bgVideo.current.pause();
+
     mediaRefs.bgMediaType.current = 'image';
+    set({ bgMediaType: 'image' });
+    setMediaInfo({ bgImage: file.name, bgIsAnimated: false });
     saveFileToIDB('bg_image', file).catch(() => {});
+
+    const token = ++mediaRefs.bgLoadToken.current;
+    if (isPotentiallyAnimatedImage(file)) {
+      setMediaInfo({ bgImage: `${file.name} (Đang đọc GIF động...)` });
+      decodeAnimatedImage(file)
+        .then((decoded) => {
+          if (token !== mediaRefs.bgLoadToken.current) {
+            disposeAnimatedImage(decoded);
+            return;
+          }
+          if (decoded?.isAnimated) {
+            disposeAnimatedImage(mediaRefs.bgAnimated.current);
+            mediaRefs.bgAnimated.current = decoded;
+            setMediaInfo({
+              bgImage: `${file.name} (GIF động • ${decoded.frameCount} frames • ${decoded.totalDuration.toFixed(1)}s)`,
+              bgIsAnimated: true,
+            });
+            showToast(`Đã tải GIF động làm nền (${decoded.frameCount} frames, ${decoded.totalDuration.toFixed(1)}s).`, 'success', 3000);
+          } else {
+            setMediaInfo({ bgImage: file.name, bgIsAnimated: false });
+          }
+        })
+        .catch(() => {
+          if (token === mediaRefs.bgLoadToken.current) {
+            setMediaInfo({ bgImage: file.name, bgIsAnimated: false });
+          }
+        });
+    }
   };
 
   const handleBgVideo = (file) => {
-    setBgVideoInfo(file.name);
-    const url = URL.createObjectURL(file);
-    mediaRefs.bgVideo.current.src = url;
-    mediaRefs.bgVideo.current.load();
-    mediaRefs.bgVideo.current.play().catch(() => {});
-    mediaRefs.bgMediaType.current = 'video';
-    saveFileToIDB('bg_video', file).catch(() => {});
-
-    // If no manual custom audio is selected, use the background video's audio & timeline
-    const isDefaultOrVid = audioInfo === 'Đang dùng nhạc demo mặc định' || audioInfo.startsWith('Nhạc từ video') || audioInfo === bgVideoInfo || audioInfo === mainVideoInfo;
-    if (isDefaultOrVid) {
-      setAudioInfo(`Nhạc từ video nền: ${file.name}`);
-      loadAudioFile(file);
-      saveFileToIDB('audio', file).catch(() => {});
+    if (file.type?.startsWith('image/')) {
+      handleBgImage(file);
+      return;
     }
+
+    const v = mediaRefs.bgVideo.current;
+    const oldSrc = v.src;
+    v.pause();
+    const url = URL.createObjectURL(file);
+    mediaRefs.bgVideoFile.current = file;
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.loop = bgMediaLoop !== false;
+    v.src = url;
+    revokeBlobUrl(oldSrc);
+
+    v.addEventListener('loadedmetadata', () => {
+      const durText = Number.isFinite(v.duration) && v.duration > 0 ? ` (${v.duration.toFixed(1)}s)` : '';
+      setMediaInfo({ bgVideo: `${file.name}${durText}`, hasBgVideo: true });
+      try { v.currentTime = 0; } catch { /* ignore */ }
+    }, { once: true });
+    v.load();
+
+    mediaRefs.bgMediaType.current = 'video';
+    set({ bgMediaType: 'video' });
+    setMediaInfo({ bgVideo: file.name, hasBgVideo: true });
+    saveFileToIDB('bg_video', file).catch(() => {});
+    showToast('Đã tải video nền! Sẽ tự động lặp lại nếu ngắn hơn nhạc.', 'success', 3000);
   };
 
   const handleMainImage = (file) => {
-    setMainImageInfo(file.name);
+    if (file.type?.startsWith('video/')) {
+      handleMainVideo(file);
+      return;
+    }
+
+    const oldSrc = mediaRefs.mainImage.current.src;
     const url = URL.createObjectURL(file);
     mediaRefs.mainImage.current.src = url;
+    revokeBlobUrl(oldSrc);
+
+    disposeAnimatedImage(mediaRefs.mainAnimated.current);
+    mediaRefs.mainAnimated.current = null;
+    if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
+
     mediaRefs.mainMediaType.current = 'image';
+    set({ mainMediaType: 'image' });
+    setMediaInfo({ mainImage: file.name, mainIsAnimated: false });
     saveFileToIDB('main_image', file).catch(() => {});
-  };
 
-  const handleMainVideo = (file) => {
-    setMainVideoInfo(file.name);
-    const url = URL.createObjectURL(file);
-    mediaRefs.mainVideo.current.src = url;
-    mediaRefs.mainVideo.current.load();
-    mediaRefs.mainVideo.current.play().catch(() => {});
-    mediaRefs.mainMediaType.current = 'video';
-    saveFileToIDB('main_video', file).catch(() => {});
-
-    // If no manual custom audio is selected, use the main video's audio & timeline
-    const isDefaultOrVid = audioInfo === 'Đang dùng nhạc demo mặc định' || audioInfo.startsWith('Nhạc từ video') || audioInfo === bgVideoInfo || audioInfo === mainVideoInfo;
-    if (isDefaultOrVid) {
-      setAudioInfo(`Nhạc từ video chính: ${file.name}`);
-      loadAudioFile(file);
-      saveFileToIDB('audio', file).catch(() => {});
+    const token = ++mediaRefs.mainLoadToken.current;
+    if (isPotentiallyAnimatedImage(file)) {
+      setMediaInfo({ mainImage: `${file.name} (Đang đọc GIF động...)` });
+      decodeAnimatedImage(file)
+        .then((decoded) => {
+          if (token !== mediaRefs.mainLoadToken.current) {
+            disposeAnimatedImage(decoded);
+            return;
+          }
+          if (decoded?.isAnimated) {
+            disposeAnimatedImage(mediaRefs.mainAnimated.current);
+            mediaRefs.mainAnimated.current = decoded;
+            setMediaInfo({
+              mainImage: `${file.name} (GIF động • ${decoded.frameCount} frames • ${decoded.totalDuration.toFixed(1)}s)`,
+              mainIsAnimated: true,
+            });
+            showToast(
+              `Đã tải GIF động (${decoded.frameCount} frames, ${decoded.totalDuration.toFixed(1)}s) — tự động lặp theo nhạc!`,
+              'success',
+              3200
+            );
+          } else {
+            setMediaInfo({ mainImage: file.name, mainIsAnimated: false });
+          }
+        })
+        .catch(() => {
+          if (token === mediaRefs.mainLoadToken.current) {
+            setMediaInfo({ mainImage: file.name, mainIsAnimated: false });
+          }
+        });
     }
   };
 
+  const handleMainVideo = (file) => {
+    if (file.type?.startsWith('image/')) {
+      handleMainImage(file);
+      return;
+    }
+
+    const v = mediaRefs.mainVideo.current;
+    const oldSrc = v.src;
+    v.pause();
+    const url = URL.createObjectURL(file);
+    mediaRefs.mainVideoFile.current = file;
+    v.muted = true;
+    v.playsInline = true;
+    v.preload = 'auto';
+    v.loop = mainMediaLoop !== false;
+    v.src = url;
+    revokeBlobUrl(oldSrc);
+
+    v.addEventListener('loadedmetadata', () => {
+      const durText = Number.isFinite(v.duration) && v.duration > 0 ? ` (${v.duration.toFixed(1)}s)` : '';
+      setMediaInfo({ mainVideo: `${file.name}${durText}`, hasMainVideo: true });
+      try { v.currentTime = 0; } catch { /* ignore */ }
+    }, { once: true });
+    v.load();
+
+    mediaRefs.mainMediaType.current = 'video';
+    set({ mainMediaType: 'video' });
+    setMediaInfo({ mainVideo: file.name, hasMainVideo: true });
+    saveFileToIDB('main_video', file).catch(() => {});
+    showToast('Đã tải video chính! Nếu video ngắn hơn nhạc sẽ tự động lặp lại.', 'success', 3200);
+  };
+
+  const handleUseBgVideoAudio = () => {
+    const file = mediaRefs.bgVideoFile.current;
+    if (!file) return;
+    setMediaInfo({ audio: `Nhạc từ video nền: ${file.name}` });
+    loadAudioFile(file);
+    saveFileToIDB('audio', file).catch(() => {});
+    showToast('Đã lấy âm thanh từ video nền làm nhạc.', 'info', 2500);
+  };
+
+  const handleUseMainVideoAudio = () => {
+    const file = mediaRefs.mainVideoFile.current;
+    if (!file) return;
+    setMediaInfo({ audio: `Nhạc từ video chính: ${file.name}` });
+    loadAudioFile(file);
+    saveFileToIDB('audio', file).catch(() => {});
+    showToast('Đã lấy âm thanh từ video chính làm nhạc.', 'info', 2500);
+  };
+
   const handleClearAudio = () => {
-    setAudioInfo('Không dùng nhạc (Im lặng)');
+    setMediaInfo({ audio: 'Không dùng nhạc (Im lặng)' });
     loadAudioFile(null, 'none');
     removeFileFromIDB('audio').catch(() => {});
   };
 
   const handleResetAudio = () => {
-    setAudioInfo('Đang dùng nhạc demo mặc định');
+    setMediaInfo({ audio: 'Đang dùng nhạc demo mặc định' });
     loadAudioFile(null, 'default');
     removeFileFromIDB('audio').catch(() => {});
   };
 
   const handleClearBg = () => {
-    setBgImageInfo('Không dùng ảnh/video nền');
-    setBgVideoInfo('Không dùng ảnh/video nền');
+    mediaRefs.bgLoadToken.current++;
+    revokeBlobUrl(mediaRefs.bgImage.current.src);
     mediaRefs.bgImage.current.src = '';
-    mediaRefs.bgVideo.current.pause();
-    mediaRefs.bgVideo.current.removeAttribute('src');
-    mediaRefs.bgVideo.current.load();
+    disposeAnimatedImage(mediaRefs.bgAnimated.current);
+    mediaRefs.bgAnimated.current = null;
+    mediaRefs.bgVideoFile.current = null;
+
+    const v = mediaRefs.bgVideo.current;
+    revokeBlobUrl(v.src);
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+
     mediaRefs.bgMediaType.current = 'none';
-    setBgType('image');
+    set({ bgMediaType: 'none' });
+    setMediaInfo({
+      bgImage: 'Không dùng ảnh/GIF/video nền',
+      bgVideo: 'Không dùng ảnh/GIF/video nền',
+      hasBgVideo: false,
+      bgIsAnimated: false,
+    });
     removeFileFromIDB('bg_image').catch(() => {});
     removeFileFromIDB('bg_video').catch(() => {});
   };
 
   const handleResetBg = () => {
-    setBgImageInfo('Mặc định: Gradient tối');
-    setBgVideoInfo('Chưa có video nền');
+    mediaRefs.bgLoadToken.current++;
+    revokeBlobUrl(mediaRefs.bgImage.current.src);
     mediaRefs.bgImage.current.src = '';
-    mediaRefs.bgVideo.current.pause();
-    mediaRefs.bgVideo.current.removeAttribute('src');
-    mediaRefs.bgVideo.current.load();
+    disposeAnimatedImage(mediaRefs.bgAnimated.current);
+    mediaRefs.bgAnimated.current = null;
+    mediaRefs.bgVideoFile.current = null;
+
+    const v = mediaRefs.bgVideo.current;
+    revokeBlobUrl(v.src);
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+
     mediaRefs.bgMediaType.current = 'default';
-    setBgType('image');
+    set({ bgMediaType: 'default' });
+    setMediaInfo({
+      bgImage: 'Mặc định: Gradient tối',
+      bgVideo: 'Chưa có video nền',
+      hasBgVideo: false,
+      bgIsAnimated: false,
+    });
     removeFileFromIDB('bg_image').catch(() => {});
     removeFileFromIDB('bg_video').catch(() => {});
   };
 
   const handleClearMain = () => {
-    setMainImageInfo('Không dùng ảnh/video chính');
-    setMainVideoInfo('Không dùng ảnh/video chính');
+    mediaRefs.mainLoadToken.current++;
+    revokeBlobUrl(mediaRefs.mainImage.current.src);
     mediaRefs.mainImage.current.src = '';
-    mediaRefs.mainVideo.current.pause();
-    mediaRefs.mainVideo.current.removeAttribute('src');
-    mediaRefs.mainVideo.current.load();
+    disposeAnimatedImage(mediaRefs.mainAnimated.current);
+    mediaRefs.mainAnimated.current = null;
+    mediaRefs.mainVideoFile.current = null;
+
+    const v = mediaRefs.mainVideo.current;
+    revokeBlobUrl(v.src);
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+
     mediaRefs.mainMediaType.current = 'none';
-    setMainType('image');
+    set({ mainMediaType: 'none' });
+    setMediaInfo({
+      mainImage: 'Không dùng ảnh/GIF/video chính',
+      mainVideo: 'Không dùng ảnh/GIF/video chính',
+      hasMainVideo: false,
+      mainIsAnimated: false,
+    });
     removeFileFromIDB('main_image').catch(() => {});
     removeFileFromIDB('main_video').catch(() => {});
   };
 
   const handleResetMain = () => {
-    setMainImageInfo('Mặc định: Đĩa Vinyl');
-    setMainVideoInfo('Chưa có video chính');
+    mediaRefs.mainLoadToken.current++;
+    revokeBlobUrl(mediaRefs.mainImage.current.src);
     mediaRefs.mainImage.current.src = '';
-    mediaRefs.mainVideo.current.pause();
-    mediaRefs.mainVideo.current.removeAttribute('src');
-    mediaRefs.mainVideo.current.load();
+    disposeAnimatedImage(mediaRefs.mainAnimated.current);
+    mediaRefs.mainAnimated.current = null;
+    mediaRefs.mainVideoFile.current = null;
+
+    const v = mediaRefs.mainVideo.current;
+    revokeBlobUrl(v.src);
+    v.pause();
+    v.removeAttribute('src');
+    v.load();
+
     mediaRefs.mainMediaType.current = 'default';
-    setMainType('image');
+    set({ mainMediaType: 'default' });
+    setMediaInfo({
+      mainImage: 'Mặc định: Đĩa Vinyl',
+      mainVideo: 'Chưa có video chính',
+      hasMainVideo: false,
+      mainIsAnimated: false,
+    });
     removeFileFromIDB('main_image').catch(() => {});
     removeFileFromIDB('main_video').catch(() => {});
+  };
+
+  const switchBgTab = (type) => {
+    mediaRefs.bgMediaType.current = type;
+    set({ bgMediaType: type });
+    if (type !== 'video' && mediaRefs.bgVideo.current) {
+      mediaRefs.bgVideo.current.pause();
+    }
+  };
+
+  const switchMainTab = (type) => {
+    mediaRefs.mainMediaType.current = type;
+    set({ mainMediaType: type });
+    if (type !== 'video' && mediaRefs.mainVideo.current) {
+      mediaRefs.mainVideo.current.pause();
+    }
   };
 
   const handlePipImage = (file, pipId) => {
@@ -258,7 +448,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
       <div className="panel-section">
         <h3><i className="fa-solid fa-file-audio"></i> Nhạc Nền (Sound)</h3>
         <FileUploadZone id="upload-audio-zone" accept="audio/*,video/*" icon="fa-cloud-arrow-up"
-          label="Kéo thả hoặc click để chọn File Nhạc/Video" fileInfo={audioInfo} onFile={handleAudio} />
+          label="Kéo thả hoặc click để chọn File Nhạc/Video" fileInfo={mediaInfo.audio} onFile={handleAudio} />
         <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={handleClearAudio}>
             <i className="fa-solid fa-trash"></i> Xóa
@@ -295,19 +485,34 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
       {/* Background Media */}
       <div className="panel-section">
-        <h3><i className="fa-solid fa-image"></i> Ảnh / Video Nền (Background)</h3>
+        <h3><i className="fa-solid fa-image"></i> Ảnh / GIF / Video Nền (Background)</h3>
         <div className="media-type-selector">
-          <button className={`toggle-media-type${bgType === 'image' ? ' active' : ''}`}
-            onClick={() => { setBgType('image'); mediaRefs.bgMediaType.current = 'image'; }}>Ảnh</button>
-          <button className={`toggle-media-type${bgType === 'video' ? ' active' : ''}`}
-            onClick={() => { setBgType('video'); mediaRefs.bgMediaType.current = 'video'; }}>Video</button>
+          <button className={`toggle-media-type${bgTab === 'image' ? ' active' : ''}`}
+            onClick={() => switchBgTab('image')}>Ảnh / GIF</button>
+          <button className={`toggle-media-type${bgTab === 'video' ? ' active' : ''}`}
+            onClick={() => switchBgTab('video')}>Video</button>
         </div>
-        {bgType === 'image' ? (
-          <FileUploadZone id="upload-bg-image-zone" accept="image/*" icon="fa-image"
-            label="Chọn Ảnh Nền" fileInfo={bgImageInfo} onFile={handleBgImage} />
+        {bgTab === 'image' ? (
+          <FileUploadZone id="upload-bg-image-zone" accept="image/*,.gif,.webp" icon="fa-image"
+            label="Chọn Ảnh hoặc GIF động làm nền" fileInfo={mediaInfo.bgImage} onFile={handleBgImage} />
         ) : (
           <FileUploadZone id="upload-bg-video-zone" accept="video/*" icon="fa-video"
-            label="Chọn Video Nền" fileInfo={bgVideoInfo} onFile={handleBgVideo} />
+            label="Chọn Video Nền (MP4, WebM...)" fileInfo={mediaInfo.bgVideo} onFile={handleBgVideo} />
+        )}
+        {(bgTab === 'video' || mediaInfo.bgIsAnimated) && (
+          <div style={{ marginTop: '10px' }}>
+            <ToggleRow
+              id="toggle-bg-media-loop"
+              label="Lặp lại video/GIF nền khi hết"
+              checked={bgMediaLoop !== false}
+              onChange={(c) => set({ bgMediaLoop: c })}
+            />
+          </div>
+        )}
+        {bgTab === 'video' && mediaInfo.hasBgVideo && (
+          <button className="btn btn-secondary" style={{ width: '100%', marginTop: '8px' }} onClick={handleUseBgVideoAudio}>
+            <i className="fa-solid fa-volume-high"></i> Dùng âm thanh từ video nền
+          </button>
         )}
         <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={handleClearBg}>
@@ -321,19 +526,35 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
       {/* Main Media */}
       <div className="panel-section">
-        <h3><i className="fa-solid fa-compact-disc"></i> Ảnh / Video Chính (Main Media)</h3>
+        <h3><i className="fa-solid fa-compact-disc"></i> Ảnh / GIF / Video Chính (Main Media)</h3>
         <div className="media-type-selector">
-          <button className={`toggle-media-type${mainType === 'image' ? ' active' : ''}`}
-            onClick={() => { setMainType('image'); mediaRefs.mainMediaType.current = 'image'; }}>Ảnh</button>
-          <button className={`toggle-media-type${mainType === 'video' ? ' active' : ''}`}
-            onClick={() => { setMainType('video'); mediaRefs.mainMediaType.current = 'video'; }}>Video</button>
+          <button className={`toggle-media-type${mainTab === 'image' ? ' active' : ''}`}
+            onClick={() => switchMainTab('image')}>Ảnh / GIF</button>
+          <button className={`toggle-media-type${mainTab === 'video' ? ' active' : ''}`}
+            onClick={() => switchMainTab('video')}>Video</button>
         </div>
-        {mainType === 'image' ? (
-          <FileUploadZone id="upload-main-image-zone" accept="image/*" icon="fa-image"
-            label="Chọn Ảnh Chính" fileInfo={mainImageInfo} onFile={handleMainImage} />
+        {mainTab === 'image' ? (
+          <FileUploadZone id="upload-main-image-zone" accept="image/*,.gif,.webp" icon="fa-image"
+            label="Chọn Ảnh hoặc GIF động" fileInfo={mediaInfo.mainImage} onFile={handleMainImage} />
         ) : (
           <FileUploadZone id="upload-main-video-zone" accept="video/*" icon="fa-video"
-            label="Chọn Video Chính" fileInfo={mainVideoInfo} onFile={handleMainVideo} />
+            label="Chọn Video Chính (MP4, WebM...)" fileInfo={mediaInfo.mainVideo} onFile={handleMainVideo} />
+        )}
+        <div style={{ marginTop: '10px' }}>
+          <ToggleRow
+            id="toggle-main-media-loop"
+            label="Lặp lại video/GIF khi hết"
+            checked={mainMediaLoop !== false}
+            onChange={(c) => set({ mainMediaLoop: c })}
+          />
+          <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginTop: '2px' }}>
+            Nếu video/GIF ngắn hơn nhạc sẽ tự động lặp lại cho đến hết bài (cả xem trước &amp; xuất MP4).
+          </small>
+        </div>
+        {mainTab === 'video' && mediaInfo.hasMainVideo && (
+          <button className="btn btn-secondary" style={{ width: '100%', marginTop: '8px' }} onClick={handleUseMainVideoAudio}>
+            <i className="fa-solid fa-volume-high"></i> Dùng âm thanh từ video chính
+          </button>
         )}
         <div style={{ display: 'flex', gap: '10px', marginTop: '10px' }}>
           <button className="btn btn-secondary" style={{ flex: 1 }} onClick={handleClearMain}>
@@ -353,7 +574,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
             <i className="fa-solid fa-plus"></i> Thêm PIP
           </button>
         </h3>
-        
+
         {pips.map((pip, index) => (
           <div key={pip.id} style={{ border: '1px solid var(--border-color)', borderRadius: '8px', padding: '12px', marginTop: '15px', position: 'relative' }}>
             <h4 style={{ margin: '0 0 10px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -365,7 +586,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
             <FileUploadZone id={`upload-pip-${pip.id}`} accept="image/*" icon="fa-image"
               label="Chọn Ảnh PIP" fileInfo={pipNames[pip.id] || 'Chưa có ảnh'} onFile={(file) => handlePipImage(file, pip.id)} />
-            
+
             <div style={{ marginTop: '15px' }}>
               <ToggleRow id={`toggle-pip-${pip.id}`} label="Bật hiển thị PIP"
                 checked={pip.enabled === true} onChange={(c) => updatePip(pip.id, { enabled: c })} />
@@ -388,7 +609,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
                 <div className="form-group">
                   <label>Hình dáng (Cắt ảnh)</label>
-                  <select 
+                  <select
                     value={pip.shape || 'rectangle'}
                     onChange={(e) => updatePip(pip.id, { shape: e.target.value })}
                   >
@@ -404,7 +625,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
                     onChange={(val) => updatePip(pip.id, { borderRadius: val })} />
                 )}
 
-                <h4 style={{marginTop: '15px', color: 'var(--color-primary)', fontSize: '13px'}}>Thời gian hiển thị</h4>
+                <h4 style={{ marginTop: '15px', color: 'var(--color-primary)', fontSize: '13px' }}>Thời gian hiển thị</h4>
                 <div className="form-grid">
                   <div className="form-group">
                     <label>Bắt đầu (s)</label>
@@ -433,7 +654,7 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
         {pips.length === 0 && (
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', textAlign: 'center', marginTop: '15px' }}>
-            Chưa có PIP nào. Bấm "Thêm PIP" để tạo.
+            Chưa có PIP nào. Bấm &quot;Thêm PIP&quot; để tạo.
           </p>
         )}
       </div>
