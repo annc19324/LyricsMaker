@@ -10,6 +10,7 @@ import ToggleRow from '../ui/ToggleRow';
 import { showToast } from '../ui/Toast';
 import { saveFileToIDB, loadFileFromIDB, removeFileFromIDB, getAllKeysFromIDB } from '../../lib/idb';
 import { isPotentiallyAnimatedImage, decodeAnimatedImage, disposeAnimatedImage } from '../../lib/animatedImage';
+import { resolveEffectiveAiMode, estimateVideoObjectFrames } from '../../lib/aiBgRemover';
 
 function revokeBlobUrl(url) {
   if (url && typeof url === 'string' && url.startsWith('blob:')) {
@@ -21,7 +22,7 @@ function revokeBlobUrl(url) {
   }
 }
 
-export default function TabMedia({ mediaRefs, loadAudioFile }) {
+export default function TabMedia({ mediaRefs, loadAudioFile, bgRemoval }) {
   const songTitle = useAppStore((s) => s.songTitle);
   const songArtist = useAppStore((s) => s.songArtist);
   const songChannel = useAppStore((s) => s.songChannel);
@@ -35,8 +36,14 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
   const mainMediaType = useAppStore((s) => s.mainMediaType);
   const bgMediaLoop = useAppStore((s) => s.bgMediaLoop);
   const mainMediaLoop = useAppStore((s) => s.mainMediaLoop);
+  const mainBgRemoveEnabled = useAppStore((s) => s.mainBgRemoveEnabled);
+  const mainBgRemoveMode = useAppStore((s) => s.mainBgRemoveMode);
+  const mainBgRemoveThreshold = useAppStore((s) => s.mainBgRemoveThreshold);
+  const mainBgRemoveSoftness = useAppStore((s) => s.mainBgRemoveSoftness);
+  const bgRemoveState = useAppStore((s) => s.bgRemoveState);
   const mediaInfo = useAppStore((s) => s.mediaInfo);
   const setMediaInfo = useAppStore((s) => s.setMediaInfo);
+  const setVisuals = useAppStore((s) => s.setVisuals);
   const set = useAppStore((s) => s.set);
 
   const [pipNames, setPipNames] = useState({});
@@ -48,6 +55,9 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
   const bgTab = bgMediaType === 'video' ? 'video' : 'image';
   const mainTab = mainMediaType === 'video' ? 'video' : 'image';
+  const currentMainKind = mainTab === 'video' ? 'video' : (mediaInfo.mainIsAnimated ? 'gif' : 'image');
+  const effectiveAiMode = resolveEffectiveAiMode(mainBgRemoveMode, currentMainKind);
+  const isBgRemoveBusy = bgRemoveState.status === 'loading' || bgRemoveState.status === 'processing';
 
   // Load PIP filenames from IndexedDB on mount
   useEffect(() => {
@@ -163,8 +173,11 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
       return;
     }
 
+    bgRemoval?.clearMainCutouts('image');
+
     const oldSrc = mediaRefs.mainImage.current.src;
     const url = URL.createObjectURL(file);
+    mediaRefs.mainImageFile.current = file;
     mediaRefs.mainImage.current.src = url;
     revokeBlobUrl(oldSrc);
 
@@ -201,12 +214,20 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
           } else {
             setMediaInfo({ mainImage: file.name, mainIsAnimated: false });
           }
+          if (useAppStore.getState().mainBgRemoveEnabled) {
+            bgRemoval?.runMainBgRemoval({ force: true, overrideMediaType: 'image' });
+          }
         })
         .catch(() => {
           if (token === mediaRefs.mainLoadToken.current) {
             setMediaInfo({ mainImage: file.name, mainIsAnimated: false });
+            if (useAppStore.getState().mainBgRemoveEnabled) {
+              bgRemoval?.runMainBgRemoval({ force: true, overrideMediaType: 'image' });
+            }
           }
         });
+    } else if (useAppStore.getState().mainBgRemoveEnabled) {
+      bgRemoval?.runMainBgRemoval({ force: true, overrideMediaType: 'image' });
     }
   };
 
@@ -215,6 +236,8 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
       handleMainImage(file);
       return;
     }
+
+    bgRemoval?.clearMainCutouts('video');
 
     const v = mediaRefs.mainVideo.current;
     const oldSrc = v.src;
@@ -240,6 +263,10 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
     setMediaInfo({ mainVideo: file.name, hasMainVideo: true });
     saveFileToIDB('main_video', file).catch(() => {});
     showToast('Đã tải video chính! Nếu video ngắn hơn nhạc sẽ tự động lặp lại.', 'success', 3200);
+
+    if (useAppStore.getState().mainBgRemoveEnabled) {
+      bgRemoval?.runMainBgRemoval({ overrideMediaType: 'video' });
+    }
   };
 
   const handleUseBgVideoAudio = () => {
@@ -326,6 +353,8 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
   const handleClearMain = () => {
     mediaRefs.mainLoadToken.current++;
+    bgRemoval?.clearMainCutouts('all');
+    mediaRefs.mainImageFile.current = null;
     revokeBlobUrl(mediaRefs.mainImage.current.src);
     mediaRefs.mainImage.current.src = '';
     disposeAnimatedImage(mediaRefs.mainAnimated.current);
@@ -352,6 +381,8 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
 
   const handleResetMain = () => {
     mediaRefs.mainLoadToken.current++;
+    bgRemoval?.clearMainCutouts('all');
+    mediaRefs.mainImageFile.current = null;
     revokeBlobUrl(mediaRefs.mainImage.current.src);
     mediaRefs.mainImage.current.src = '';
     disposeAnimatedImage(mediaRefs.mainAnimated.current);
@@ -390,6 +421,34 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
     if (type !== 'video' && mediaRefs.mainVideo.current) {
       mediaRefs.mainVideo.current.pause();
     }
+    if (useAppStore.getState().mainBgRemoveEnabled) {
+      bgRemoval?.runMainBgRemoval({ overrideMediaType: type });
+    }
+  };
+
+  const handleToggleMainBgRemove = (enabled) => {
+    set({ mainBgRemoveEnabled: enabled });
+    if (enabled) {
+      bgRemoval?.runMainBgRemoval();
+    } else {
+      bgRemoval?.cancelMainBgRemoval();
+    }
+  };
+
+  const handleChangeMainBgRemoveMode = (nextMode) => {
+    set({ mainBgRemoveMode: nextMode });
+    if (useAppStore.getState().mainBgRemoveEnabled) {
+      bgRemoval?.runMainBgRemoval({ overrideMode: nextMode });
+    }
+  };
+
+  const handleOptimizeCutoutDisplay = () => {
+    setVisuals({
+      mainFullEnabled: true,
+      mainBorderEnabled: false,
+      spinEnabled: false,
+    });
+    showToast('Đã tối ưu hiển thị tách nền (hiện đầy đủ, tắt viền & quay).', 'info', 2600);
   };
 
   const handlePipImage = (file, pipId) => {
@@ -550,6 +609,182 @@ export default function TabMedia({ mediaRefs, loadAudioFile }) {
           <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginTop: '2px' }}>
             Nếu video/GIF ngắn hơn nhạc sẽ tự động lặp lại cho đến hết bài (cả xem trước &amp; xuất MP4).
           </small>
+        </div>
+
+        {/* AI Background Removal for Main Media */}
+        <div
+          style={{
+            marginTop: '12px',
+            padding: '10px 12px',
+            borderRadius: '8px',
+            border: '1px solid var(--color-border, rgba(255,255,255,0.1))',
+            background: 'rgba(255, 46, 147, 0.05)',
+          }}
+        >
+          <ToggleRow
+            id="toggle-main-bg-remove"
+            label="Xóa nền tự động bằng AI"
+            checked={mainBgRemoveEnabled === true}
+            onChange={handleToggleMainBgRemove}
+          />
+
+          {mainBgRemoveEnabled && (
+            <div style={{ marginTop: '10px' }}>
+              <div className="form-group" style={{ marginBottom: '8px' }}>
+                <label htmlFor="select-main-bg-remove-mode">Chế độ AI tách nền</label>
+                <select
+                  id="select-main-bg-remove-mode"
+                  value={mainBgRemoveMode || 'auto'}
+                  onChange={(e) => handleChangeMainBgRemoveMode(e.target.value)}
+                  disabled={isBgRemoveBusy}
+                >
+                  <option value="auto">Tự động (Ảnh/GIF: Mọi vật thể • Video: Tách người nhanh)</option>
+                  <option value="object">AI Mọi vật thể — Sắc nét (Người, Anime, Vật thể)</option>
+                  <option value="person">AI Tách người — Siêu nhanh Real-time (MediaPipe)</option>
+                </select>
+              </div>
+
+              {effectiveAiMode === 'person' && (
+                <div style={{ marginTop: '6px' }}>
+                  <SliderRow
+                    id="slider-bg-remove-threshold"
+                    label="Độ chặt tách nền"
+                    min={0.2}
+                    max={0.85}
+                    step={0.05}
+                    value={mainBgRemoveThreshold ?? 0.5}
+                    displayValue={`${Math.round((mainBgRemoveThreshold ?? 0.5) * 100)}%`}
+                    onChange={(val) => set({ mainBgRemoveThreshold: val })}
+                  />
+                  <SliderRow
+                    id="slider-bg-remove-softness"
+                    label="Làm mềm viền AI"
+                    min={0}
+                    max={10}
+                    step={0.5}
+                    value={mainBgRemoveSoftness ?? 2}
+                    displayValue={`${mainBgRemoveSoftness ?? 2}`}
+                    onChange={(val) => set({ mainBgRemoveSoftness: val })}
+                  />
+                  {mainTab !== 'video' && (
+                    <button
+                      className="btn btn-secondary"
+                      style={{ width: '100%', marginTop: '4px', fontSize: '12px' }}
+                      disabled={isBgRemoveBusy}
+                      onClick={() => bgRemoval?.runMainBgRemoval({ force: true })}
+                    >
+                      <i className="fa-solid fa-sliders"></i> Áp dụng tinh chỉnh viền
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {/* Progress Bar while AI is loading or segmenting */}
+              {isBgRemoveBusy && (
+                <div style={{ marginTop: '8px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '11px', marginBottom: '4px' }}>
+                    <span style={{ color: 'var(--color-primary)' }}>
+                      <i className="fa-solid fa-circle-notch fa-spin"></i> {bgRemoveState.message || 'Đang xử lý AI...'}
+                    </span>
+                    <button
+                      className="btn btn-secondary btn-small"
+                      style={{ padding: '2px 8px', fontSize: '11px' }}
+                      onClick={() => bgRemoval?.cancelMainBgRemoval()}
+                    >
+                      Hủy
+                    </button>
+                  </div>
+                  <div style={{ height: '6px', background: 'rgba(255,255,255,0.1)', borderRadius: '999px', overflow: 'hidden' }}>
+                    <div
+                      style={{
+                        height: '100%',
+                        width: `${Math.max(5, bgRemoveState.progress || 0)}%`,
+                        background: 'var(--color-primary, #ff2e93)',
+                        transition: 'width 0.2s ease',
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Explicit trigger for Object-AI Video frame-by-frame processing */}
+              {!isBgRemoveBusy && mainTab === 'video' && effectiveAiMode === 'object' && mediaInfo.hasMainVideo && (
+                <div style={{ marginTop: '8px' }}>
+                  {(() => {
+                    const dur = mediaRefs.mainVideo.current?.duration || 0;
+                    const est = estimateVideoObjectFrames(dur);
+                    return (
+                      <>
+                        <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginBottom: '6px' }}>
+                          {dur > 0
+                            ? `Tách sẵn ~${est.frameCount} frames (${est.fps}fps) cho clip ${dur.toFixed(1)}s — hợp video anime/vật thể ngắn rồi lặp mượt 60fps.`
+                            : 'Tách từng frame cho video ngắn (anime, nhân vật, vật thể) rồi tự lặp mượt.'}
+                        </small>
+                        <button
+                          id="btn-start-video-object-bg-remove"
+                          className="btn btn-primary"
+                          style={{ width: '100%', fontSize: '12px' }}
+                          onClick={() => bgRemoval?.runMainBgRemoval({ force: true, allowHeavyVideo: true })}
+                        >
+                          <i className="fa-solid fa-wand-magic-sparkles"></i>{' '}
+                          {bgRemoveState.hasVideoCutout ? 'Tách nền lại Video (AI Mọi vật thể)' : 'Bắt đầu tách nền Video (AI Mọi vật thể)'}
+                        </button>
+                      </>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* Ready / Idle / Error status */}
+              {!isBgRemoveBusy && bgRemoveState.status === 'ready' && bgRemoveState.message && (
+                <div style={{ marginTop: '8px', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '6px' }}>
+                  <small style={{ color: '#10b981', fontSize: '11px' }}>
+                    <i className="fa-solid fa-check-circle"></i> {bgRemoveState.message}
+                  </small>
+                  {!(mainTab === 'video' && effectiveAiMode === 'object') && (
+                    <button
+                      className="btn btn-secondary btn-small"
+                      style={{ padding: '2px 8px', fontSize: '11px', flexShrink: 0 }}
+                      onClick={() => bgRemoval?.runMainBgRemoval({ force: true })}
+                    >
+                      Tách lại
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {!isBgRemoveBusy && bgRemoveState.status === 'idle' && bgRemoveState.message && (
+                <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginTop: '6px' }}>
+                  {bgRemoveState.message}
+                </small>
+              )}
+
+              {!isBgRemoveBusy && bgRemoveState.status === 'error' && (
+                <div style={{ marginTop: '8px' }}>
+                  <small style={{ color: '#ff4d4f', fontSize: '11px', display: 'block', marginBottom: '6px' }}>
+                    <i className="fa-solid fa-triangle-exclamation"></i> {bgRemoveState.error || 'Lỗi tách nền AI'}
+                  </small>
+                  <button
+                    className="btn btn-secondary"
+                    style={{ width: '100%', fontSize: '12px' }}
+                    onClick={() => bgRemoval?.runMainBgRemoval({ force: true, allowHeavyVideo: mainTab === 'video' && effectiveAiMode === 'object' })}
+                  >
+                    <i className="fa-solid fa-rotate-right"></i> Thử lại tách nền AI
+                  </button>
+                </div>
+              )}
+
+              <button
+                id="btn-optimize-cutout-layout"
+                className="btn btn-secondary"
+                style={{ width: '100%', marginTop: '8px', fontSize: '12px' }}
+                title="Bật Hiện đầy đủ, tắt viền và tắt quay để nhân vật tách nền hiển thị tự nhiên"
+                onClick={handleOptimizeCutoutDisplay}
+              >
+                <i className="fa-solid fa-sparkles"></i> Tối ưu hiển thị tách nền (bỏ viền &amp; quay)
+              </button>
+            </div>
+          )}
         </div>
         {mainTab === 'video' && mediaInfo.hasMainVideo && (
           <button className="btn btn-secondary" style={{ width: '100%', marginTop: '8px' }} onClick={handleUseMainVideoAudio}>

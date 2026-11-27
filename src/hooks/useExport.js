@@ -11,6 +11,7 @@ import { useRef, useCallback, useState } from 'react';
 import useAppStore from '../store/useAppStore';
 import { renderFrame, resetScrollY } from '../lib/canvasRenderer';
 import { ensureVideoReady, seekVideoForExport } from '../lib/videoSync';
+import { resolveEffectiveAiMode, initMediaPipeSegmenter, segmentFrameWithMediaPipe } from '../lib/aiBgRemover';
 import { showToast } from '../components/ui/Toast';
 
 export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef) {
@@ -147,6 +148,28 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       const mainMediaType = state.mainMediaType || mediaRefs.mainMediaType.current;
       const bgMediaLoop = state.bgMediaLoop !== false;
       const mainMediaLoop = state.mainMediaLoop !== false;
+      const mainBgRemoveEnabled = state.mainBgRemoveEnabled === true;
+      const mainVideoEffectiveMode = resolveEffectiveAiMode(state.mainBgRemoveMode, 'video');
+      const usePreprocessedVideoCutout =
+        mainMediaType === 'video' &&
+        mainBgRemoveEnabled &&
+        mainVideoEffectiveMode === 'object' &&
+        Boolean(mediaRefs.mainCutoutVideo?.current?.isAnimated);
+      const useRealtimeVideoPersonAI =
+        mainMediaType === 'video' &&
+        mainBgRemoveEnabled &&
+        mainVideoEffectiveMode === 'person' &&
+        Boolean(mediaRefs.mainVideo.current?.src);
+
+      if (useRealtimeVideoPersonAI) {
+        setExportDesc('Đang chuẩn bị model AI tách nền cho video...');
+        await initMediaPipeSegmenter();
+        if (!mediaRefs.mainVideoMaskCanvas.current) {
+          mediaRefs.mainVideoMaskCanvas.current = document.createElement('canvas');
+        }
+        setExportDesc('Đang render từng frame và tách nền AI...');
+      }
+
       const media = {
         bgImage: mediaRefs.bgImage.current,
         bgAnimated: mediaRefs.bgAnimated?.current || null,
@@ -158,6 +181,14 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         mainVideo: mediaRefs.mainVideo.current,
         mainMediaType,
         mainMediaLoop,
+        mainBgRemove: mainBgRemoveEnabled ? {
+          enabled: true,
+          effectiveMode: mainVideoEffectiveMode,
+          cutoutImage: mediaRefs.mainCutoutImage?.current || null,
+          cutoutGif: mediaRefs.mainCutoutGif?.current || null,
+          cutoutVideo: mediaRefs.mainCutoutVideo?.current || null,
+          videoMaskCanvas: useRealtimeVideoPersonAI ? mediaRefs.mainVideoMaskCanvas.current : null,
+        } : null,
         pipImages: mediaRefs.pipImages.current,
       };
 
@@ -167,7 +198,7 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         media.bgVideo.pause();
         readyPromises.push(ensureVideoReady(media.bgVideo));
       }
-      if (mainMediaType === 'video' && media.mainVideo?.src) {
+      if (mainMediaType === 'video' && media.mainVideo?.src && !usePreprocessedVideoCutout) {
         media.mainVideo.pause();
         readyPromises.push(ensureVideoReady(media.mainVideo));
       }
@@ -260,11 +291,19 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         if (media.bgMediaType === 'video' && media.bgVideo?.src) {
           seekTasks.push(seekVideoForExport(media.bgVideo, t, media.bgMediaLoop));
         }
-        if (media.mainMediaType === 'video' && media.mainVideo?.src) {
+        if (media.mainMediaType === 'video' && media.mainVideo?.src && !usePreprocessedVideoCutout) {
           seekTasks.push(seekVideoForExport(media.mainVideo, t, media.mainMediaLoop));
         }
         if (seekTasks.length > 0) {
           await Promise.all(seekTasks);
+        }
+
+        // Apply per-frame real-time MediaPipe AI cutout for exported video frames
+        if (useRealtimeVideoPersonAI && media.mainVideo?.readyState >= 2) {
+          segmentFrameWithMediaPipe(media.mainVideo, mediaRefs.mainVideoMaskCanvas.current, {
+            threshold: state.mainBgRemoveThreshold ?? 0.5,
+            softness: state.mainBgRemoveSoftness ?? 2,
+          });
         }
 
         // Draw frame with audio-reactive level

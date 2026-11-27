@@ -14,7 +14,7 @@ const TABS = [
   { id: 'tab-effects', icon: 'fa-wand-magic-sparkles', label: 'Hiệu Ứng' },
 ];
 
-export default function LeftSidebar({ mediaRefs, loadAudioFile }) {
+export default function LeftSidebar({ mediaRefs, loadAudioFile, bgRemoval }) {
   const savedTab = useAppStore((s) => s.activeLeftTab);
   const set = useAppStore((s) => s.set);
   const [activeTab, setActiveTab] = useState(savedTab || 'tab-media');
@@ -37,7 +37,7 @@ export default function LeftSidebar({ mediaRefs, loadAudioFile }) {
       <div className="sidebar-content">
         {activeTab === 'tab-media' && (
           <div className="tab-panel active" id="tab-media">
-            <TabMedia mediaRefs={mediaRefs} loadAudioFile={loadAudioFile} />
+            <TabMedia mediaRefs={mediaRefs} loadAudioFile={loadAudioFile} bgRemoval={bgRemoval} />
           </div>
         )}
         {activeTab === 'tab-layout' && (

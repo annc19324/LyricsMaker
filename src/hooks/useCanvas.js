@@ -6,6 +6,7 @@ import { useEffect, useRef, useCallback } from 'react';
 import useAppStore from '../store/useAppStore';
 import { renderFrame, initFogParticles, initFireflyParticles, resetScrollY } from '../lib/canvasRenderer';
 import { syncVideoForPreview } from '../lib/videoSync';
+import { resolveEffectiveAiMode, isMediaPipeReady, segmentFrameWithMediaPipe } from '../lib/aiBgRemover';
 
 export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
   const rafRef = useRef(null);
@@ -67,6 +68,7 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
     let fpsFrameCount = 0;
     let fpsLastTime = performance.now();
     let currentFps = 60;
+    let lastVideoMaskSig = '';
 
     const tick = (rafTimestamp) => {
       // ── FPS tracking ───────────────────────────────────────────────────────
@@ -100,10 +102,51 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
         }
 
         // Sync main video (with automatic looping & play/pause alignment)
-        if (mainMediaType === 'video' && mediaRefs.mainVideo.current?.src) {
+        const mainBgRemoveEnabled = state.mainBgRemoveEnabled === true;
+        const mainVideoEffectiveMode = resolveEffectiveAiMode(state.mainBgRemoveMode, 'video');
+        const usePreprocessedVideoCutout =
+          mainMediaType === 'video' &&
+          mainBgRemoveEnabled &&
+          mainVideoEffectiveMode === 'object' &&
+          Boolean(mediaRefs.mainCutoutVideo?.current?.isAnimated);
+
+        if (mainMediaType === 'video' && mediaRefs.mainVideo.current?.src && !usePreprocessedVideoCutout) {
           syncVideoForPreview(mediaRefs.mainVideo.current, curTime, isAudioPlaying, mainLoop);
         } else if (mediaRefs.mainVideo.current && !mediaRefs.mainVideo.current.paused) {
           mediaRefs.mainVideo.current.pause();
+        }
+
+        // Real-time MediaPipe segmentation on active Main Video frame (cached per frame+params)
+        let activeVideoMaskCanvas = null;
+        if (
+          mainMediaType === 'video' &&
+          mainBgRemoveEnabled &&
+          mainVideoEffectiveMode === 'person' &&
+          mediaRefs.mainVideo.current?.src &&
+          mediaRefs.mainVideo.current.readyState >= 2 &&
+          isMediaPipeReady()
+        ) {
+          const vid = mediaRefs.mainVideo.current;
+          const thresh = state.mainBgRemoveThreshold ?? 0.5;
+          const soft = state.mainBgRemoveSoftness ?? 2;
+          const sig = `${vid.src}|${vid.currentTime.toFixed(3)}|${thresh}|${soft}`;
+          if (!mediaRefs.mainVideoMaskCanvas.current) {
+            mediaRefs.mainVideoMaskCanvas.current = document.createElement('canvas');
+          }
+          if (sig !== lastVideoMaskSig || mediaRefs.mainVideoMaskCanvas.current.width === 0) {
+            const segmented = segmentFrameWithMediaPipe(vid, mediaRefs.mainVideoMaskCanvas.current, {
+              threshold: thresh,
+              softness: soft,
+            });
+            if (segmented) {
+              lastVideoMaskSig = sig;
+            }
+          }
+          if (mediaRefs.mainVideoMaskCanvas.current.width > 0) {
+            activeVideoMaskCanvas = mediaRefs.mainVideoMaskCanvas.current;
+          }
+        } else {
+          lastVideoMaskSig = '';
         }
 
         const audioLevel = getAudioData ? getAudioData() : { beat: 0, volume: 0 };
@@ -125,6 +168,14 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
             mainVideo: mediaRefs.mainVideo.current,
             mainMediaType,
             mainMediaLoop: mainLoop,
+            mainBgRemove: mainBgRemoveEnabled ? {
+              enabled: true,
+              effectiveMode: mainVideoEffectiveMode,
+              cutoutImage: mediaRefs.mainCutoutImage?.current || null,
+              cutoutGif: mediaRefs.mainCutoutGif?.current || null,
+              cutoutVideo: mediaRefs.mainCutoutVideo?.current || null,
+              videoMaskCanvas: activeVideoMaskCanvas,
+            } : null,
             pipImages: mediaRefs.pipImages.current,
           },
           state.highlightRules,

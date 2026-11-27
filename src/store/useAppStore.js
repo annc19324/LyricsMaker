@@ -106,6 +106,10 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
   mainMediaType: 'default', // 'default' | 'image' | 'video' | 'none'
   bgMediaLoop: true,        // auto-loop bg video/GIF when shorter than music
   mainMediaLoop: true,      // auto-loop main video/GIF when shorter than music
+  mainBgRemoveEnabled: false,
+  mainBgRemoveMode: 'auto', // 'auto' | 'object' | 'person'
+  mainBgRemoveThreshold: 0.5,
+  mainBgRemoveSoftness: 2,
 };
 
 // ── localStorage helpers ──────────────────────────────────────────────────────
@@ -132,7 +136,8 @@ function persistGlobal(state) {
     'fadeIn','fadeOut','volume','activeRatio','previewZoom','timings','endTimings',
     'highlightRules','markKeys','activeLeftTab','activeRightTab',
     'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
-    'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop'
+    'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
+    'mainBgRemoveEnabled', 'mainBgRemoveMode', 'mainBgRemoveThreshold', 'mainBgRemoveSoftness'
   ];
   const payload = {};
   keys.forEach((k) => { payload[k] = rest[k]; });
@@ -165,10 +170,24 @@ const useAppStore = create((set, get) => ({
     mainIsAnimated: false,
     bgIsAnimated: false,
   },
+  bgRemoveState: {
+    status: 'idle', // 'idle' | 'loading' | 'processing' | 'ready' | 'error'
+    progress: 0,
+    message: '',
+    hasImageCutout: false,
+    hasGifCutout: false,
+    hasVideoCutout: false,
+    mpReady: false,
+    error: '',
+  },
 
   // ---- actions ----
   setMediaInfo(partial) {
     set((s) => ({ mediaInfo: { ...s.mediaInfo, ...partial } }));
+  },
+
+  setBgRemoveState(partial) {
+    set((s) => ({ bgRemoveState: { ...s.bgRemoveState, ...partial } }));
   },
 
   set(partial) {

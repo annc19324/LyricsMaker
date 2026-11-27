@@ -9,6 +9,7 @@ import useAppStore from './store/useAppStore';
 import { useAudio } from './hooks/useAudio';
 import { useCanvas } from './hooks/useCanvas';
 import { useExport } from './hooks/useExport';
+import { useMainBgRemoval } from './hooks/useMainBgRemoval';
 import { buildLyricsFromRaw, findFirstUnsyncedIndex } from './lib/lyricsParser';
 import { loadFileFromIDB, getAllKeysFromIDB } from './lib/idb';
 import { resetScrollY } from './lib/canvasRenderer';
@@ -37,11 +38,17 @@ export default function App() {
     bgLoadToken: useRef(0),
     bgMediaType: useRef(useAppStore.getState().bgMediaType || 'default'),
     mainImage: useRef(new Image()),
+    mainImageFile: useRef(null),
     mainAnimated: useRef(null),
     mainVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' })),
     mainVideoFile: useRef(null),
     mainLoadToken: useRef(0),
     mainMediaType: useRef(useAppStore.getState().mainMediaType || 'default'),
+    mainCutoutImage: useRef(null),
+    mainCutoutGif: useRef(null),
+    mainCutoutVideo: useRef(null),
+    mainVideoMaskCanvas: useRef(null),
+    mainCutoutMeta: useRef({ imageKey: '', gifKey: '', videoKey: '' }),
     pipImages: useRef({}),
   };
 
@@ -68,6 +75,8 @@ export default function App() {
     exportPhase, exportDesc, exportProgress, exportStatusText, downloadUrl,
     startExport, cancelExport, closeModal,
   } = useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef);
+
+  const bgRemoval = useMainBgRemoval(mediaRefs);
 
   // ── Boot: restore lyrics from saved state ─────────────────────────────────
   useEffect(() => {
@@ -131,12 +140,14 @@ export default function App() {
         }
 
         const mainImg = await loadFileFromIDB('main_image');
+        let mainGifRestorePromise = null;
         if (mainImg) {
+          mediaRefs.mainImageFile.current = mainImg;
           mediaRefs.mainImage.current.src = URL.createObjectURL(mainImg);
           setMediaInfo({ mainImage: mainImg.name, mainIsAnimated: false });
           if (isPotentiallyAnimatedImage(mainImg)) {
             const token = ++mediaRefs.mainLoadToken.current;
-            decodeAnimatedImage(mainImg).then((decoded) => {
+            mainGifRestorePromise = decodeAnimatedImage(mainImg).then((decoded) => {
               if (token !== mediaRefs.mainLoadToken.current) {
                 disposeAnimatedImage(decoded);
                 return;
@@ -189,6 +200,12 @@ export default function App() {
         mediaRefs.mainMediaType.current = resolvedMainType;
         if (resolvedBgType !== st.bgMediaType || resolvedMainType !== st.mainMediaType) {
           st.set({ bgMediaType: resolvedBgType, mainMediaType: resolvedMainType });
+        }
+
+        // If AI background removal was persisted ON, wait for any GIF decode then resume cleanly
+        if (st.mainBgRemoveEnabled && (resolvedMainType === 'image' || resolvedMainType === 'video')) {
+          if (mainGifRestorePromise) await mainGifRestorePromise;
+          bgRemoval.runMainBgRemoval({ overrideMediaType: resolvedMainType });
         }
 
         const keys = await getAllKeysFromIDB();
@@ -355,6 +372,7 @@ export default function App() {
   // ── Reset ─────────────────────────────────────────────────────────────────
   const handleReset = () => {
     if (!window.confirm('Cài lại toàn bộ thông số mặc định? Dữ liệu hiện tại sẽ bị xóa.')) return;
+    bgRemoval.clearMainCutouts('all');
     resetToDefaults();
     mediaRefs.bgMediaType.current = 'default';
     mediaRefs.mainMediaType.current = 'default';
@@ -380,7 +398,7 @@ export default function App() {
       <Header onReset={handleReset} onExport={handleExport} />
 
       <main className="app-workspace">
-        <LeftSidebar mediaRefs={mediaRefs} loadAudioFile={loadAudioFile} />
+        <LeftSidebar mediaRefs={mediaRefs} loadAudioFile={loadAudioFile} bgRemoval={bgRemoval} />
 
         <section className="workspace-center">
           <PreviewCanvas canvasRef={canvasRef} />

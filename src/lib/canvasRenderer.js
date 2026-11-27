@@ -4,16 +4,32 @@
  */
 import { getAnimatedFrameAtTime } from './animatedImage';
 
-function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true) {
+function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true, bgRemove = null) {
   if (mediaType === 'image') {
     if (animated?.isAnimated) {
+      if (bgRemove?.enabled && bgRemove.cutoutGif?.isAnimated) {
+        const cutoutFrame = getAnimatedFrameAtTime(bgRemove.cutoutGif, curTime, loopEnabled);
+        if (cutoutFrame) return cutoutFrame;
+      }
       const frame = getAnimatedFrameAtTime(animated, curTime, loopEnabled);
       if (frame) return frame;
+    }
+    if (bgRemove?.enabled && bgRemove.cutoutImage && bgRemove.cutoutImage.width > 0) {
+      return bgRemove.cutoutImage;
     }
     if (imageEl?.src && imageEl.complete && imageEl.naturalWidth > 0) {
       return imageEl;
     }
   } else if (mediaType === 'video') {
+    if (bgRemove?.enabled) {
+      if (bgRemove.effectiveMode === 'object' && bgRemove.cutoutVideo?.isAnimated) {
+        const cutoutFrame = getAnimatedFrameAtTime(bgRemove.cutoutVideo, curTime, loopEnabled);
+        if (cutoutFrame) return cutoutFrame;
+      }
+      if (bgRemove.effectiveMode === 'person' && bgRemove.videoMaskCanvas && bgRemove.videoMaskCanvas.width > 0) {
+        return bgRemove.videoMaskCanvas;
+      }
+    }
     if (videoEl?.src && videoEl.readyState >= 2 && videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
       return videoEl;
     }
@@ -296,7 +312,8 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
     media.mainVideo,
     media.mainAnimated,
     curTime,
-    media.mainMediaLoop !== false
+    media.mainMediaLoop !== false,
+    media.mainBgRemove || null
   );
 
   ctx.save();
