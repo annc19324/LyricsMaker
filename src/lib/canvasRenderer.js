@@ -755,18 +755,25 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
           }
         } else {
           // ── Char-by-char (mặc định): clip rectangle trái sang phải ───────────
-          const textWidth = ctx.measureText(subText).width;
-          ctx.save();
-          ctx.shadowBlur = 0;
-          ctx.shadowColor = 'transparent';
-          ctx.beginPath();
-          let startX = textX;
-          if (visuals.lyricAlign === 'center') startX = textX - textWidth / 2;
-          else if (visuals.lyricAlign === 'right') startX = textX - textWidth;
-          ctx.rect(startX - 10, subLineY - fontSize * scale * 0.8, textWidth * progress + 10, fontSize * scale * 1.6);
-          ctx.clip();
-          drawHighlightedText(ctx, subText, textX, subLineY, fontSize * scale, visuals.colorLyricActive, rules, true, highlightScale);
-          ctx.restore();
+          if (progress > 0) {
+            const activeFontSize = fontSize * scale;
+            const textWidth = measureHighlightedTextWidth(ctx, subText, activeFontSize, rules, highlightScale);
+            ctx.save();
+            ctx.shadowBlur = 0;
+            ctx.shadowColor = 'transparent';
+            ctx.beginPath();
+            let startX = textX;
+            if (visuals.lyricAlign === 'center') startX = textX - textWidth / 2;
+            else if (visuals.lyricAlign === 'right') startX = textX - textWidth;
+            // Clip full canvas height (0..h) so tall uppercase Vietnamese double diacritics
+            // (Ỗ, Ẫ, Ắ, Ặ, Ể, Ệ, Ứ, Ự...) and tall/script fonts are never vertically cut off
+            const leftPad = Math.max(20, activeFontSize * 0.4);
+            const rightPad = progress >= 0.999 ? Math.max(24, activeFontSize * 0.5) : 0;
+            ctx.rect(startX - leftPad, 0, textWidth * progress + leftPad + rightPad, h);
+            ctx.clip();
+            drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale);
+            ctx.restore();
+          }
         }
       }
     });
@@ -898,6 +905,25 @@ function parseTextSegments(text, baseColor, rules, shouldHighlight) {
     }
   }
   return segments;
+}
+
+function measureHighlightedTextWidth(ctx, text, fontSize, rules = [], highlightScale = 1.0) {
+  if (!text) return 0;
+  if (!rules || !rules.length) return ctx.measureText(text).width;
+
+  const segments = parseTextSegments(text, '', rules, false);
+  const baseFont = ctx.font;
+  const specialFont = highlightScale !== 1.0
+    ? baseFont.replace(/\d+(?:\.\d+)?px/, `${fontSize * highlightScale}px`)
+    : baseFont;
+
+  let totalW = 0;
+  segments.forEach((s) => {
+    ctx.font = s.isSpecial ? specialFont : baseFont;
+    totalW += ctx.measureText(s.text).width;
+  });
+  ctx.font = baseFont;
+  return totalW;
 }
 
 function drawHighlightedText(ctx, text, x, y, fontSize, baseColor, rules = [], shouldHighlight = true, highlightScale = 1.0) {
