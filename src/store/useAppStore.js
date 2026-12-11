@@ -135,24 +135,82 @@ function loadPersistedState() {
   }
 }
 
+const GLOBAL_PERSIST_KEYS = [
+  'songTitle', 'songArtist', 'songChannel', 'rawLyrics', 'audioStart', 'audioEnd',
+  'fadeIn', 'fadeOut', 'volume', 'activeRatio', 'previewZoom', 'timings', 'endTimings',
+  'highlightRules', 'markKeys', 'activeLeftTab', 'activeRightTab',
+  'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
+  'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
+  'mainBgRemoveEnabled', 'mainBgRemoveMode', 'mainBgRemoveThreshold', 'mainBgRemoveSoftness',
+  'exportResolution', 'exportFps', 'exportQuality',
+];
+
+let pendingGlobalState = null;
+let globalPersistTimer = null;
+const pendingVisualsMap = new Map();
+let visualsPersistTimer = null;
+
+function flushPersistedState() {
+  if (globalPersistTimer) {
+    clearTimeout(globalPersistTimer);
+    globalPersistTimer = null;
+  }
+  if (pendingGlobalState) {
+    try {
+      const payload = {};
+      for (const k of GLOBAL_PERSIST_KEYS) payload[k] = pendingGlobalState[k];
+      localStorage.setItem('lyricsmaker_global', JSON.stringify(payload));
+    } catch { /* ignore quota errors */ }
+    pendingGlobalState = null;
+  }
+  if (visualsPersistTimer) {
+    clearTimeout(visualsPersistTimer);
+    visualsPersistTimer = null;
+  }
+  if (pendingVisualsMap.size > 0) {
+    for (const [ratio, vis] of pendingVisualsMap.entries()) {
+      try {
+        localStorage.setItem(`lyricsmaker_visuals_${ratio.replace(':', '_')}`, JSON.stringify(vis));
+      } catch { /* ignore quota errors */ }
+    }
+    pendingVisualsMap.clear();
+  }
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', flushPersistedState);
+  window.addEventListener('pagehide', flushPersistedState);
+}
+
+// Debounced persistence prevents synchronous JSON.stringify / localStorage stalls during slider drags & rapid timing clicks
 function persistGlobal(state) {
-  const { visuals, ...rest } = state; // eslint-disable-line no-unused-vars
-  const keys = [
-    'songTitle','songArtist','songChannel','rawLyrics','audioStart','audioEnd',
-    'fadeIn','fadeOut','volume','activeRatio','previewZoom','timings','endTimings',
-    'highlightRules','markKeys','activeLeftTab','activeRightTab',
-    'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
-    'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
-    'mainBgRemoveEnabled', 'mainBgRemoveMode', 'mainBgRemoveThreshold', 'mainBgRemoveSoftness',
-    'exportResolution', 'exportFps', 'exportQuality'
-  ];
-  const payload = {};
-  keys.forEach((k) => { payload[k] = rest[k]; });
-  localStorage.setItem('lyricsmaker_global', JSON.stringify(payload));
+  pendingGlobalState = state;
+  if (globalPersistTimer) return;
+  globalPersistTimer = setTimeout(() => {
+    globalPersistTimer = null;
+    if (!pendingGlobalState) return;
+    const snap = pendingGlobalState;
+    pendingGlobalState = null;
+    try {
+      const payload = {};
+      for (const k of GLOBAL_PERSIST_KEYS) payload[k] = snap[k];
+      localStorage.setItem('lyricsmaker_global', JSON.stringify(payload));
+    } catch { /* ignore quota errors */ }
+  }, 250);
 }
 
 function persistVisuals(ratio, visuals) {
-  localStorage.setItem(`lyricsmaker_visuals_${ratio.replace(':', '_')}`, JSON.stringify(visuals));
+  pendingVisualsMap.set(ratio, visuals);
+  if (visualsPersistTimer) return;
+  visualsPersistTimer = setTimeout(() => {
+    visualsPersistTimer = null;
+    for (const [r, vis] of pendingVisualsMap.entries()) {
+      try {
+        localStorage.setItem(`lyricsmaker_visuals_${r.replace(':', '_')}`, JSON.stringify(vis));
+      } catch { /* ignore quota errors */ }
+    }
+    pendingVisualsMap.clear();
+  }, 250);
 }
 
 // ── Store ─────────────────────────────────────────────────────────────────────
@@ -250,6 +308,48 @@ const useAppStore = create((set, get) => ({
     persistGlobal({ ...get(), timings, endTimings });
   },
 
+  // Single atomic update when pressing Enter / clicking "Đánh Dấu" (1 render, 0 sync disk I/O)
+  markTimingAt(cur) {
+    const st = get();
+    if (!st.lyrics.length) return null;
+    const idx = Math.max(0, Math.min(st.syncCursorIndex, st.lyrics.length - 1));
+    const updated = [...st.lyrics];
+    let nextCursor = idx;
+    let nextKaraokeState = st.karaokeCursorState;
+    let toastMsg;
+    let toastMs = 1000;
+
+    if (st.syncMode === 'karaoke') {
+      if (st.karaokeCursorState === 'start') {
+        updated[idx] = { ...updated[idx], time: cur, endTime: null };
+        nextKaraokeState = 'end';
+        toastMsg = `✓ Bắt đầu dòng ${idx + 1} tại ${cur.toFixed(2)}s`;
+      } else {
+        updated[idx] = { ...updated[idx], endTime: cur };
+        nextKaraokeState = 'start';
+        if (idx < updated.length - 1) nextCursor = idx + 1;
+        toastMsg = `✓ Kết thúc dòng ${idx + 1} tại ${cur.toFixed(2)}s`;
+      }
+    } else {
+      updated[idx] = { ...updated[idx], time: cur };
+      if (idx < updated.length - 1) nextCursor = idx + 1;
+      toastMsg = `✓ Đánh dấu tại ${cur.toFixed(2)}s`;
+      toastMs = 1200;
+    }
+
+    const timings = updated.map((l) => l.time);
+    const endTimings = updated.map((l) => l.endTime);
+    set({
+      lyrics: updated,
+      timings,
+      endTimings,
+      syncCursorIndex: nextCursor,
+      karaokeCursorState: nextKaraokeState,
+    });
+    persistGlobal({ ...get(), timings, endTimings, karaokeCursorState: nextKaraokeState });
+    return { message: toastMsg, duration: toastMs };
+  },
+
   setHighlightRules(rules) {
     set({ highlightRules: rules });
     persistGlobal({ ...get(), highlightRules: rules });
@@ -261,6 +361,10 @@ const useAppStore = create((set, get) => ({
   },
 
   resetToDefaults() {
+    pendingGlobalState = null;
+    pendingVisualsMap.clear();
+    if (globalPersistTimer) { clearTimeout(globalPersistTimer); globalPersistTimer = null; }
+    if (visualsPersistTimer) { clearTimeout(visualsPersistTimer); visualsPersistTimer = null; }
     localStorage.clear();
     set({ ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), lyrics: [], syncCursorIndex: 0 });
   },

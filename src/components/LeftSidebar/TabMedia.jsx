@@ -456,7 +456,9 @@ export default function TabMedia({ mediaRefs, loadAudioFile, bgRemoval }) {
     const url = URL.createObjectURL(file);
     if (mediaRefs && mediaRefs.pipImages) {
       if (!mediaRefs.pipImages.current[`pip_image_${pipId}`]) {
-        mediaRefs.pipImages.current[`pip_image_${pipId}`] = new Image();
+        const img = new Image();
+        img.onload = () => { if (mediaRefs.mediaVersion) mediaRefs.mediaVersion.current++; };
+        mediaRefs.pipImages.current[`pip_image_${pipId}`] = img;
       }
       mediaRefs.pipImages.current[`pip_image_${pipId}`].src = url;
     }

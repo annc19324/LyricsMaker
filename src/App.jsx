@@ -29,37 +29,53 @@ export default function App() {
   const canvasRef = useRef(null);
   const playbackControlsRef = useRef(null);
 
-  // Media element refs (passed into canvas renderer)
-  const mediaRefs = {
-    bgImage: useRef(new Image()),
-    bgAnimated: useRef(null),
-    bgVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' })),
-    bgVideoFile: useRef(null),
-    bgLoadToken: useRef(0),
-    bgMediaType: useRef(useAppStore.getState().bgMediaType || 'default'),
-    mainImage: useRef(new Image()),
-    mainImageFile: useRef(null),
-    mainAnimated: useRef(null),
-    mainVideo: useRef(Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' })),
-    mainVideoFile: useRef(null),
-    mainLoadToken: useRef(0),
-    mainMediaType: useRef(useAppStore.getState().mainMediaType || 'default'),
-    mainCutoutImage: useRef(null),
-    mainCutoutGif: useRef(null),
-    mainCutoutVideo: useRef(null),
-    mainVideoMaskCanvas: useRef(null),
-    mainCutoutMeta: useRef({ imageKey: '', gifKey: '', videoKey: '' }),
-    pipImages: useRef({}),
-  };
+  // Stable media element refs container (initialized ONCE — never recreated on re-render!)
+  const mediaRefsBox = useRef(null);
+  if (!mediaRefsBox.current) {
+    const st = useAppStore.getState();
+    const bgImg = new Image();
+    const mainImg = new Image();
+    const bgVid = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' });
+    const mainVid = Object.assign(document.createElement('video'), { muted: true, loop: true, playsInline: true, preload: 'auto' });
+    const mediaVersionRef = { current: 0 };
+    const bumpMediaRev = () => { mediaVersionRef.current++; };
+    bgImg.addEventListener('load', bumpMediaRev);
+    mainImg.addEventListener('load', bumpMediaRev);
+    bgVid.addEventListener('loadeddata', bumpMediaRev);
+    bgVid.addEventListener('seeked', bumpMediaRev);
+    mainVid.addEventListener('loadeddata', bumpMediaRev);
+    mainVid.addEventListener('seeked', bumpMediaRev);
 
-  // ── Store ──────────────────────────────────────────────────────────────────
-  const lyrics = useAppStore((s) => s.lyrics);
-  const markKeys = useAppStore((s) => s.markKeys);
-  const syncCursorIndex = useAppStore((s) => s.syncCursorIndex);
+    mediaRefsBox.current = {
+      mediaVersion: mediaVersionRef,
+      bgImage: { current: bgImg },
+      bgAnimated: { current: null },
+      bgVideo: { current: bgVid },
+      bgVideoFile: { current: null },
+      bgLoadToken: { current: 0 },
+      bgMediaType: { current: st.bgMediaType || 'default' },
+      mainImage: { current: mainImg },
+      mainImageFile: { current: null },
+      mainAnimated: { current: null },
+      mainVideo: { current: mainVid },
+      mainVideoFile: { current: null },
+      mainLoadToken: { current: 0 },
+      mainMediaType: { current: st.mainMediaType || 'default' },
+      mainCutoutImage: { current: null },
+      mainCutoutGif: { current: null },
+      mainCutoutVideo: { current: null },
+      mainVideoMaskCanvas: { current: null },
+      mainCutoutMeta: { current: { imageKey: '', gifKey: '', videoKey: '' } },
+      pipImages: { current: {} },
+    };
+  }
+  const mediaRefs = mediaRefsBox.current;
+
+  // ── Store actions (subscribe ONLY to stable actions, never fast-changing arrays!) ──
   const resetToDefaults = useAppStore((s) => s.resetToDefaults);
   const updateLyrics = useAppStore((s) => s.updateLyrics);
   const setSyncCursor = useAppStore((s) => s.setSyncCursor);
-  const set = useAppStore((s) => s.set);
+  const markTimingAt = useAppStore((s) => s.markTimingAt);
 
   // ── Hooks ──────────────────────────────────────────────────────────────────
   const {
@@ -214,6 +230,7 @@ export default function App() {
           const pipImg = await loadFileFromIDB(k);
           if (pipImg) {
             const img = new Image();
+            img.onload = () => { if (mediaRefs.mediaVersion) mediaRefs.mediaVersion.current++; };
             img.src = URL.createObjectURL(pipImg);
             mediaRefs.pipImages.current[k] = img;
           }
@@ -238,6 +255,8 @@ export default function App() {
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
+
+    let lastActivePlayIdx = -1;
 
     const onTimeUpdate = () => {
       // Forward to PlaybackControls static handler
@@ -267,17 +286,24 @@ export default function App() {
         if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
       }
 
-      // Highlight active timing row
-      const timingRows = document.querySelectorAll('.timing-row-new');
+      // Highlight active timing row in O(1) — only touch DOM when active index actually changes
       let activePlayIdx = -1;
-      st.lyrics.forEach((l, i) => {
-        const timeVal = l.time;
+      for (let i = 0; i < st.lyrics.length; i++) {
+        const timeVal = st.lyrics[i].time;
         if (timeVal !== null && timeVal !== undefined && !(i > 0 && timeVal === 0) && t >= timeVal) activePlayIdx = i;
-      });
-      timingRows.forEach((row, i) => {
-        if (i === activePlayIdx) { row.classList.add('playing'); }
-        else { row.classList.remove('playing'); }
-      });
+      }
+      if (activePlayIdx !== lastActivePlayIdx) {
+        const container = document.getElementById('timings-list-container');
+        if (container) {
+          if (lastActivePlayIdx >= 0) {
+            container.querySelector(`.timing-row-new[data-index="${lastActivePlayIdx}"]`)?.classList.remove('playing');
+          }
+          if (activePlayIdx >= 0) {
+            container.querySelector(`.timing-row-new[data-index="${activePlayIdx}"]`)?.classList.add('playing');
+          }
+        }
+        lastActivePlayIdx = activePlayIdx;
+      }
     };
 
     audio.addEventListener('timeupdate', onTimeUpdate);
@@ -289,38 +315,21 @@ export default function App() {
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // ── Mark timing ───────────────────────────────────────────────────────────
+  // ── Mark timing (atomic single store update, zero App root re-render) ────
   const markCurrentTiming = useCallback(() => {
     initAudioContext();
     const audio = audioRef.current;
-    if (!audio || lyrics.length === 0) return;
-    
+    if (!audio) return;
+
     const st = useAppStore.getState();
+    if (st.lyrics.length === 0) return;
     const offset = (st.previewOffset || 0) / 1000;
-    const cur = audio.currentTime + offset;
-    const idx = st.syncCursorIndex;
-    const updated = [...st.lyrics];
-    
-    if (st.syncMode === 'karaoke') {
-      if (st.karaokeCursorState === 'start') {
-        updated[idx] = { ...updated[idx], time: cur, endTime: null };
-        updateLyrics(updated);
-        set({ karaokeCursorState: 'end' });
-        showToast(`✓ Bắt đầu dòng ${idx + 1} tại ${cur.toFixed(2)}s`, 'success', 1000);
-      } else {
-        updated[idx] = { ...updated[idx], endTime: cur };
-        updateLyrics(updated);
-        set({ karaokeCursorState: 'start' });
-        if (idx < updated.length - 1) setSyncCursor(idx + 1);
-        showToast(`✓ Kết thúc dòng ${idx + 1} tại ${cur.toFixed(2)}s`, 'success', 1000);
-      }
-    } else {
-      updated[idx] = { ...updated[idx], time: cur };
-      updateLyrics(updated);
-      if (idx < updated.length - 1) setSyncCursor(idx + 1);
-      showToast(`✓ Đánh dấu tại ${cur.toFixed(2)}s`, 'success', 1500);
+    const cur = Math.max(0, audio.currentTime + offset);
+    const result = markTimingAt(cur);
+    if (result?.message) {
+      showToast(result.message, 'success', result.duration);
     }
-  }, [initAudioContext, audioRef, lyrics.length, updateLyrics, setSyncCursor, set]);
+  }, [initAudioContext, audioRef, markTimingAt]);
 
   // ── Global keyboard handler ───────────────────────────────────────────────
   useEffect(() => {

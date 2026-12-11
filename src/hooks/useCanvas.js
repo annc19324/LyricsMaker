@@ -13,49 +13,51 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
 
   const activeRatio = useAppStore((s) => s.activeRatio);
   const previewZoom = useAppStore((s) => s.previewZoom);
-  const highlightRules = useAppStore((s) => s.highlightRules);
-  const songTitle = useAppStore((s) => s.songTitle);
-  const songArtist = useAppStore((s) => s.songArtist);
-  const songChannel = useAppStore((s) => s.songChannel);
 
   // Init particles once
-  useEffect(() => { 
+  useEffect(() => {
     initFogParticles();
     initFireflyParticles();
   }, []);
 
-  // Canvas resolution + preview box size (supersampled to at least 1080p for crisp text on 100%/125% displays)
+  // Canvas resolution + preview box size
+  // Matches displayed CSS box size × DPR (clamped 1.0x..1.5x of logical size) so preview stays
+  // crisp without wasting GPU fill-rate; MP4 export uses its own dedicated 1080p/2K canvas.
   const updateCanvasSize = useCallback(() => {
     const canvas = canvasRef.current;
     const box = document.getElementById('aspect-ratio-box');
     if (!canvas || !box) return;
 
-    const rawDpr = window.devicePixelRatio || 1;
-    // Use at least 1.5x (true 1920x1080 / 1080x1920 / 1080x1080) and cap at 2x (2K) for crisp 60fps preview
-    const renderScale = Math.min(Math.max(rawDpr, 1.5), 2);
     let logicalW = 1280;
     let logicalH = 720;
     if (activeRatio === '16:9') { logicalW = 1280; logicalH = 720; box.style.aspectRatio = '16/9'; }
     else if (activeRatio === '9:16') { logicalW = 720; logicalH = 1280; box.style.aspectRatio = '9/16'; }
     else { logicalW = 720; logicalH = 720; box.style.aspectRatio = '1/1'; }
 
+    const parent = box.parentElement;
+    if (!parent) return;
+    const pw = parent.clientWidth || logicalW;
+    const ph = parent.clientHeight || logicalH;
+    const [wr, hr] = activeRatio.split(':').map(Number);
+    const ratio = wr / hr;
+    let bw = pw;
+    let bh = ph;
+    if (pw / ph > ratio) bw = ph * ratio;
+    else bh = pw / ratio;
+    const zoom = (previewZoom || 100) / 100;
+    const displayW = bw * zoom;
+    const displayH = bh * zoom;
+    box.style.width = `${displayW}px`;
+    box.style.height = `${displayH}px`;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const neededScale = (displayW * dpr) / logicalW;
+    const renderScale = Math.max(1.0, Math.min(1.5, neededScale));
+
     canvas.width = Math.round(logicalW * renderScale);
     canvas.height = Math.round(logicalH * renderScale);
     canvas.dataset.logicalWidth = logicalW;
     canvas.dataset.logicalHeight = logicalH;
-
-    const parent = box.parentElement;
-    if (!parent) return;
-    const pw = parent.clientWidth;
-    const ph = parent.clientHeight;
-    const [wr, hr] = activeRatio.split(':').map(Number);
-    const ratio = wr / hr;
-    let bw = pw, bh = ph;
-    if (pw / ph > ratio) bw = ph * ratio;
-    else bh = pw / ratio;
-    const zoom = (previewZoom || 100) / 100;
-    box.style.width = `${bw * zoom}px`;
-    box.style.height = `${bh * zoom}px`;
   }, [canvasRef, activeRatio, previewZoom]);
 
   useEffect(() => {
@@ -69,11 +71,12 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
   const startRenderLoop = useCallback((getAudioDuration, getUpdateGain) => {
     if (rafRef.current) cancelAnimationFrame(rafRef.current);
 
-    // FPS counter state
+    // FPS counter & idle dirty-check state (skips redundant draws when audio is paused!)
     let fpsFrameCount = 0;
     let fpsLastTime = performance.now();
     let currentFps = 60;
     let lastVideoMaskSig = '';
+    let lastIdleState = null;
 
     const tick = (rafTimestamp) => {
       // ── FPS tracking ───────────────────────────────────────────────────────
@@ -87,7 +90,6 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
       const canvas = canvasRef.current;
       const audio = audioRef.current;
       if (canvas && audio) {
-        const ctx2d = canvas.getContext('2d');
         const state = useAppStore.getState();
         const visuals = state.visuals[state.activeRatio];
 
@@ -155,6 +157,104 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
         }
 
         const audioLevel = getAudioData ? getAudioData() : { beat: 0, volume: 0 };
+
+        // Skip redundant canvas repaints while paused & nothing changed (0% CPU/GPU when idle!)
+        const isSettledIdle =
+          !isAudioPlaying &&
+          !state.debugMode &&
+          audioLevel.beat < 0.002 &&
+          audioLevel.volume < 0.002;
+
+        if (isSettledIdle) {
+          const mediaRev = mediaRefs.mediaVersion?.current ?? 0;
+          const bgVidTime = bgMediaType === 'video' ? (mediaRefs.bgVideo.current?.currentTime || 0) : 0;
+          const mainVidTime = mainMediaType === 'video' ? (mediaRefs.mainVideo.current?.currentTime || 0) : 0;
+          const bgReady = bgMediaType === 'video'
+            ? (mediaRefs.bgVideo.current?.readyState || 0)
+            : (mediaRefs.bgImage.current?.complete ? 1 : 0);
+          const mainReady = mainMediaType === 'video'
+            ? (mediaRefs.mainVideo.current?.readyState || 0)
+            : (mediaRefs.mainImage.current?.complete ? 1 : 0);
+
+          const sameAsLast =
+            lastIdleState &&
+            lastIdleState.curTime === curTime &&
+            lastIdleState.visuals === visuals &&
+            lastIdleState.lyrics === state.lyrics &&
+            lastIdleState.pips === state.pips &&
+            lastIdleState.highlightRules === state.highlightRules &&
+            lastIdleState.songTitle === state.songTitle &&
+            lastIdleState.songArtist === state.songArtist &&
+            lastIdleState.songChannel === state.songChannel &&
+            lastIdleState.bgMediaType === bgMediaType &&
+            lastIdleState.mainMediaType === mainMediaType &&
+            lastIdleState.bgLoop === bgLoop &&
+            lastIdleState.mainLoop === mainLoop &&
+            lastIdleState.bgSrc === (mediaRefs.bgImage.current?.src || '') &&
+            lastIdleState.mainSrc === (mediaRefs.mainImage.current?.src || '') &&
+            lastIdleState.bgVidSrc === (mediaRefs.bgVideo.current?.src || '') &&
+            lastIdleState.mainVidSrc === (mediaRefs.mainVideo.current?.src || '') &&
+            lastIdleState.bgVidTime === bgVidTime &&
+            lastIdleState.mainVidTime === mainVidTime &&
+            lastIdleState.bgReady === bgReady &&
+            lastIdleState.mainReady === mainReady &&
+            lastIdleState.bgAnim === mediaRefs.bgAnimated?.current &&
+            lastIdleState.mainAnim === mediaRefs.mainAnimated?.current &&
+            lastIdleState.cutImg === mediaRefs.mainCutoutImage?.current &&
+            lastIdleState.cutGif === mediaRefs.mainCutoutGif?.current &&
+            lastIdleState.cutVid === mediaRefs.mainCutoutVideo?.current &&
+            lastIdleState.maskSig === lastVideoMaskSig &&
+            lastIdleState.bgRemoveEnabled === mainBgRemoveEnabled &&
+            lastIdleState.bgRemoveMode === state.mainBgRemoveMode &&
+            lastIdleState.mediaRev === mediaRev &&
+            lastIdleState.cw === canvas.width &&
+            lastIdleState.ch === canvas.height &&
+            lastIdleState.pipCount === Object.keys(mediaRefs.pipImages.current || {}).length;
+
+          if (sameAsLast) {
+            rafRef.current = requestAnimationFrame(tick);
+            return;
+          }
+
+          lastIdleState = {
+            curTime,
+            visuals,
+            lyrics: state.lyrics,
+            pips: state.pips,
+            highlightRules: state.highlightRules,
+            songTitle: state.songTitle,
+            songArtist: state.songArtist,
+            songChannel: state.songChannel,
+            bgMediaType,
+            mainMediaType,
+            bgLoop,
+            mainLoop,
+            bgSrc: mediaRefs.bgImage.current?.src || '',
+            mainSrc: mediaRefs.mainImage.current?.src || '',
+            bgVidSrc: mediaRefs.bgVideo.current?.src || '',
+            mainVidSrc: mediaRefs.mainVideo.current?.src || '',
+            bgVidTime,
+            mainVidTime,
+            bgReady,
+            mainReady,
+            bgAnim: mediaRefs.bgAnimated?.current,
+            mainAnim: mediaRefs.mainAnimated?.current,
+            cutImg: mediaRefs.mainCutoutImage?.current,
+            cutGif: mediaRefs.mainCutoutGif?.current,
+            cutVid: mediaRefs.mainCutoutVideo?.current,
+            maskSig: lastVideoMaskSig,
+            bgRemoveEnabled: mainBgRemoveEnabled,
+            bgRemoveMode: state.mainBgRemoveMode,
+            mediaRev,
+            cw: canvas.width,
+            ch: canvas.height,
+            pipCount: Object.keys(mediaRefs.pipImages.current || {}).length,
+          };
+        } else {
+          lastIdleState = null;
+        }
+
+        const ctx2d = canvas.getContext('2d');
 
         renderFrame(
           ctx2d, canvas,

@@ -62,14 +62,13 @@ body {
 /* Header Styles */
 .app-header {
   height: 64px;
-  background-color: rgba(13, 13, 18, 0.9);
+  background-color: #0d0d12;
   border-bottom: 1px solid var(--color-border);
   display: flex;
   align-items: center;
   justify-content: space-between;
   padding: 0 24px;
   z-index: 10;
-  backdrop-filter: blur(10px);
 }
 
 .header-logo {
@@ -124,14 +123,13 @@ body {
 
 /* Sidebar General Styles */
 .workspace-sidebar {
-  background-color: var(--color-panel-bg);
+  background-color: #111118;
   border-right: 1px solid var(--color-border);
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  backdrop-filter: blur(16px);
   z-index: 5;
-  box-shadow: var(--shadow-panel);
+  contain: layout style;
 }
 
 #sidebar-right {
@@ -181,6 +179,7 @@ body {
 .sidebar-content {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px;
   display: flex;
   flex-direction: column;
@@ -946,19 +945,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
 }
 
 .btn-glow {
-  animation: button-pulse 2s infinite;
-}
-
-@keyframes button-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.4);
-  }
-  70% {
-    box-shadow: 0 0 0 10px rgba(99, 102, 241, 0);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(99, 102, 241, 0);
-  }
+  box-shadow: 0 0 14px rgba(99, 102, 241, 0.35);
 }
 
 /* Timing List Items (Chß╗ënh Sß╗¡a Thß╗¥i Gian) - New Clean Style */
@@ -990,6 +977,7 @@ input[type="range"]::-webkit-slider-thumb:hover {
 .timings-list-wrapper {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   padding-right: 4px;
@@ -1002,8 +990,10 @@ input[type="range"]::-webkit-slider-thumb:hover {
   justify-content: space-between;
   padding: 10px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
-  transition: all var(--transition-fast);
+  border-left: 3px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
   border-radius: 6px;
+  contain: layout style;
 }
 
 .timing-row-new:hover {

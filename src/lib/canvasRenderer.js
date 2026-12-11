@@ -102,6 +102,38 @@ function getKaraokeLayer(physW, physH) {
   return { canvas: karaokeLayerCanvas, ctx: karaokeLayerCtx };
 }
 
+// ── Static blurred background cache (avoids running expensive ctx.filter blur every frame) ─
+let blurredBgCanvas = null;
+let blurredBgCtx = null;
+let blurredBgKey = '';
+function getCachedBlurredBg(bgImage, w, h, bgBlur, renderScale) {
+  if (typeof document === 'undefined') return null;
+  const key = `${bgImage.src}|${w}|${h}|${bgBlur}|${renderScale.toFixed(3)}`;
+  const physW = Math.max(1, Math.round(w * renderScale));
+  const physH = Math.max(1, Math.round(h * renderScale));
+  if (blurredBgCanvas && blurredBgKey === key && blurredBgCanvas.width === physW && blurredBgCanvas.height === physH) {
+    return blurredBgCanvas;
+  }
+  if (!blurredBgCanvas) {
+    blurredBgCanvas = document.createElement('canvas');
+    blurredBgCtx = blurredBgCanvas.getContext('2d', { alpha: false });
+  }
+  blurredBgCanvas.width = physW;
+  blurredBgCanvas.height = physH;
+  blurredBgCtx.save();
+  blurredBgCtx.setTransform(1, 0, 0, 1, 0, 0);
+  blurredBgCtx.scale(renderScale, renderScale);
+  blurredBgCtx.imageSmoothingEnabled = true;
+  blurredBgCtx.imageSmoothingQuality = 'high';
+  blurredBgCtx.filter = `blur(${(bgBlur * renderScale).toFixed(2)}px)`;
+  const b = bgBlur * 2;
+  drawCover(blurredBgCtx, bgImage, -b, -b, w + b * 2, h + b * 2);
+  blurredBgCtx.filter = 'none';
+  blurredBgCtx.restore();
+  blurredBgKey = key;
+  return blurredBgCanvas;
+}
+
 // ── Main render entry ─────────────────────────────────────────────────────────
 /**
  * Renders one frame onto the given canvas context.
@@ -228,11 +260,17 @@ function drawBackground(ctx, w, h, curTime, visuals, media, renderScale = 1) {
     loaded = true;
     // Use drawCover so background media preserves natural aspect ratio across 16:9, 9:16, 1:1
     if (visuals.bgBlur > 0) {
-      const scaledBlur = visuals.bgBlur * renderScale;
-      ctx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
-      const b = visuals.bgBlur * 2;
-      drawCover(ctx, bgSource, -b, -b, w + b * 2, h + b * 2);
-      ctx.filter = 'none';
+      const isStaticImage = media.bgMediaType === 'image' && !media.bgAnimated?.isAnimated && bgSource === media.bgImage;
+      const cached = isStaticImage ? getCachedBlurredBg(bgSource, w, h, visuals.bgBlur, renderScale) : null;
+      if (cached) {
+        ctx.drawImage(cached, 0, 0, w, h);
+      } else {
+        const scaledBlur = visuals.bgBlur * renderScale;
+        ctx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
+        const b = visuals.bgBlur * 2;
+        drawCover(ctx, bgSource, -b, -b, w + b * 2, h + b * 2);
+        ctx.filter = 'none';
+      }
     } else {
       drawCover(ctx, bgSource, 0, 0, w, h);
     }
@@ -837,98 +875,118 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, r
             ctx.restore();
           }
         } else {
-          // ── Char-by-char (mặc định): tách lớp offscreen để glow chỉ tỏa ra từ phần ĐÃ HÁT ─
+          // ── Char-by-char (mặc định): fast paths khi không glow hoặc đã hát xong; offscreen chặt khi đang quét có glow ─
           if (progress > 0) {
             const textWidth = measureHighlightedTextWidth(ctx, subText, activeFontSize, rules, highlightScale);
             let startX = textX;
             if (visuals.lyricAlign === 'center') startX = textX - textWidth / 2;
             else if (visuals.lyricAlign === 'right') startX = textX - textWidth;
 
-            const scaleMax = Math.max(1, highlightScale);
-            const padX = Math.max(24, Math.ceil(activeFontSize * 0.55 * scaleMax));
-            const padTop = Math.max(36, Math.ceil(activeFontSize * 1.9 * scaleMax));
-            const padBottom = Math.max(24, Math.ceil(activeFontSize * 0.9 * scaleMax));
-            const boxW = Math.ceil(textWidth + padX * 2);
-            const boxH = Math.ceil(padTop + padBottom);
-            const physW = Math.max(1, Math.ceil(boxW * renderScale));
-            const physH = Math.max(1, Math.ceil(boxH * renderScale));
-            const layer = getKaraokeLayer(physW, physH);
-
-            if (layer) {
-              const { canvas: kCanvas, ctx: kCtx } = layer;
-              const rawOriginX = startX - padX;
-              const rawOriginY = subLineY - padTop;
-              const originX = isScrolling ? rawOriginX : Math.round(rawOriginX * renderScale) / renderScale;
-              const originY = isScrolling ? rawOriginY : Math.round(rawOriginY * renderScale) / renderScale;
-              const drawW = physW / renderScale;
-              const drawH = physH / renderScale;
-
-              kCtx.save();
-              kCtx.setTransform(1, 0, 0, 1, 0, 0);
-              kCtx.clearRect(0, 0, physW, physH);
-              kCtx.scale(renderScale, renderScale);
-              kCtx.imageSmoothingEnabled = true;
-              kCtx.imageSmoothingQuality = 'high';
-              kCtx.lineJoin = 'round';
-              kCtx.miterLimit = 2;
-              kCtx.font = ctx.font;
-              kCtx.textAlign = ctx.textAlign;
-              kCtx.textBaseline = 'alphabetic';
-
-              // Clip strictly to the sung region (0 -> progress) so un-sung chars NEVER leak glow
-              const revealW = (startX - originX) + textWidth * progress + (progress >= 0.999 ? padX : 0);
-              kCtx.beginPath();
-              kCtx.rect(0, 0, revealW, drawH);
-              kCtx.clip();
-
-              drawHighlightedText(
-                kCtx,
-                subText,
-                textX - originX,
-                subLineY - originY,
-                activeFontSize,
-                visuals.colorLyricActive,
-                rules,
-                true,
-                highlightScale,
-                activeStrokeOpts
-              );
-              kCtx.restore();
-
-              // Pass 1: Soft outer glow cast EXCLUSIVELY by the sung pixels (zero hard cut, zero bleed!)
-              if (rawGlow > 0) {
-                ctx.save();
-                ctx.shadowColor = glowColor;
-                ctx.shadowBlur = scaledGlow;
-                ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
-                ctx.restore();
-              }
-
-              // Pass 2: Crisp 1:1 physical-pixel letters stamped cleanly ON TOP of the glow
+            if (rawGlow === 0) {
+              // Fast path 1: no glow — direct crisp clip with zero offscreen overhead
               ctx.save();
               ctx.shadowBlur = 0;
               ctx.shadowColor = 'transparent';
-              ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
-              ctx.restore();
-            } else {
-              // Fallback without offscreen DOM canvas
-              ctx.save();
               ctx.beginPath();
               const leftPad = Math.max(20, activeFontSize * 0.4);
               const rightPad = progress >= 0.999 ? Math.max(24, activeFontSize * 0.5) : 0;
               ctx.rect(startX - leftPad, 0, textWidth * progress + leftPad + rightPad, h);
               ctx.clip();
-              if (rawGlow > 0) {
+              drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
+              ctx.restore();
+            } else if (progress >= 0.999) {
+              // Fast path 2: entire line already sung — direct 2-pass text glow + crisp fill (5x faster than bitmap shadow)
+              ctx.save();
+              ctx.shadowColor = glowColor;
+              ctx.shadowBlur = scaledGlow;
+              drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, null);
+              ctx.restore();
+              ctx.save();
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
+              ctx.restore();
+            } else {
+              // Active mid-sweep with glow: compact offscreen layer sized ONLY to the revealed portion
+              const scaleMax = Math.max(1, highlightScale);
+              const padX = Math.max(20, Math.ceil(activeFontSize * 0.45 * scaleMax));
+              const padTop = Math.max(32, Math.ceil(activeFontSize * 1.55 * scaleMax));
+              const padBottom = Math.max(18, Math.ceil(activeFontSize * 0.65 * scaleMax));
+              const rawOriginX = startX - padX;
+              const rawOriginY = subLineY - padTop;
+              const originX = isScrolling ? rawOriginX : Math.round(rawOriginX * renderScale) / renderScale;
+              const originY = isScrolling ? rawOriginY : Math.round(rawOriginY * renderScale) / renderScale;
+              const revealW = Math.max(1, (startX - originX) + textWidth * progress);
+              const boxH = Math.ceil(padTop + padBottom);
+              const physW = Math.max(1, Math.ceil(revealW * renderScale));
+              const physH = Math.max(1, Math.ceil(boxH * renderScale));
+              const layer = getKaraokeLayer(physW, physH);
+
+              if (layer) {
+                const { canvas: kCanvas, ctx: kCtx } = layer;
+                const drawW = physW / renderScale;
+                const drawH = physH / renderScale;
+
+                kCtx.save();
+                kCtx.setTransform(1, 0, 0, 1, 0, 0);
+                kCtx.clearRect(0, 0, physW, physH);
+                kCtx.scale(renderScale, renderScale);
+                kCtx.imageSmoothingEnabled = true;
+                kCtx.imageSmoothingQuality = 'high';
+                kCtx.lineJoin = 'round';
+                kCtx.miterLimit = 2;
+                kCtx.font = ctx.font;
+                kCtx.textAlign = ctx.textAlign;
+                kCtx.textBaseline = 'alphabetic';
+
+                kCtx.beginPath();
+                kCtx.rect(0, 0, revealW, drawH);
+                kCtx.clip();
+
+                drawHighlightedText(
+                  kCtx,
+                  subText,
+                  textX - originX,
+                  subLineY - originY,
+                  activeFontSize,
+                  visuals.colorLyricActive,
+                  rules,
+                  true,
+                  highlightScale,
+                  activeStrokeOpts
+                );
+                kCtx.restore();
+
+                // Pass 1: Soft outer glow cast EXCLUSIVELY by the sung pixels (zero bleed!)
+                ctx.save();
+                ctx.shadowColor = glowColor;
+                ctx.shadowBlur = scaledGlow;
+                ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+                ctx.restore();
+
+                // Pass 2: Crisp 1:1 physical-pixel letters stamped cleanly ON TOP of the glow
+                ctx.save();
+                ctx.shadowBlur = 0;
+                ctx.shadowColor = 'transparent';
+                ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+                ctx.restore();
+              } else {
+                // Fallback without offscreen DOM canvas
+                ctx.save();
+                ctx.beginPath();
+                const leftPad = Math.max(20, activeFontSize * 0.4);
+                ctx.rect(startX - leftPad, 0, textWidth * progress + leftPad, h);
+                ctx.clip();
                 ctx.save();
                 ctx.shadowColor = glowColor;
                 ctx.shadowBlur = scaledGlow;
                 drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, null);
                 ctx.restore();
+                ctx.shadowBlur = 0;
+                ctx.shadowColor = 'transparent';
+                drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
+                ctx.restore();
               }
-              ctx.shadowBlur = 0;
-              ctx.shadowColor = 'transparent';
-              drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
-              ctx.restore();
             }
           }
         }
