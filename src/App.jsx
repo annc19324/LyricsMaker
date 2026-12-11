@@ -71,9 +71,9 @@ export default function App() {
   const { updateCanvasSize, startRenderLoop, stopRenderLoop } = useCanvas(canvasRef, audioRef, mediaRefs, getAudioData);
 
   const {
-    isExporting, showModal, exportDone,
-    exportPhase, exportDesc, exportProgress, exportStatusText, downloadUrl,
-    startExport, cancelExport, closeModal,
+    showModal, exportStep,
+    exportPhase, exportDesc, exportProgress, exportStatusText, downloadUrl, downloadFilename,
+    openExportModal, startExport, cancelExport, closeModal,
   } = useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef);
 
   const bgRemoval = useMainBgRemoval(mediaRefs);
@@ -395,7 +395,7 @@ export default function App() {
   // ── Render ────────────────────────────────────────────────────────────────
   return (
     <div className="app-container">
-      <Header onReset={handleReset} onExport={handleExport} />
+      <Header onReset={handleReset} onExport={openExportModal} />
 
       <main className="app-workspace">
         <LeftSidebar mediaRefs={mediaRefs} loadAudioFile={loadAudioFile} bgRemoval={bgRemoval} />
@@ -419,12 +419,14 @@ export default function App() {
 
       <ExportModal
         show={showModal}
-        isDone={exportDone}
+        step={exportStep}
         phase={exportPhase}
         desc={exportDesc}
         progress={exportProgress}
         statusText={exportStatusText}
         downloadUrl={downloadUrl}
+        downloadFilename={downloadFilename}
+        onStartExport={handleExport}
         onCancel={cancelExport}
         onClose={closeModal}
       />

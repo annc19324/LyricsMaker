@@ -24,20 +24,23 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
     initFireflyParticles();
   }, []);
 
-  // Canvas resolution + preview box size
+  // Canvas resolution + preview box size (supersampled to at least 1080p for crisp text on 100%/125% displays)
   const updateCanvasSize = useCallback(() => {
     const canvas = canvasRef.current;
     const box = document.getElementById('aspect-ratio-box');
     if (!canvas || !box) return;
 
-    const dpr = window.devicePixelRatio || 1;
-    let logicalW = 1280, logicalH = 720;
+    const rawDpr = window.devicePixelRatio || 1;
+    // Use at least 1.5x (true 1920x1080 / 1080x1920 / 1080x1080) and cap at 2x (2K) for crisp 60fps preview
+    const renderScale = Math.min(Math.max(rawDpr, 1.5), 2);
+    let logicalW = 1280;
+    let logicalH = 720;
     if (activeRatio === '16:9') { logicalW = 1280; logicalH = 720; box.style.aspectRatio = '16/9'; }
     else if (activeRatio === '9:16') { logicalW = 720; logicalH = 1280; box.style.aspectRatio = '9/16'; }
     else { logicalW = 720; logicalH = 720; box.style.aspectRatio = '1/1'; }
 
-    canvas.width = logicalW * dpr;
-    canvas.height = logicalH * dpr;
+    canvas.width = Math.round(logicalW * renderScale);
+    canvas.height = Math.round(logicalH * renderScale);
     canvas.dataset.logicalWidth = logicalW;
     canvas.dataset.logicalHeight = logicalH;
 
@@ -58,6 +61,8 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
   useEffect(() => {
     updateCanvasSize();
     resetScrollY();
+    window.addEventListener('resize', updateCanvasSize);
+    return () => window.removeEventListener('resize', updateCanvasSize);
   }, [updateCanvasSize]);
 
   // Render loop

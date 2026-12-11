@@ -152,6 +152,13 @@ export default function TabEffects() {
           onChange={(val) => sv('lyricGlow', val)} />
         <ColorPickerRow id="color-lyric-glow" label="Màu phát sáng"
           value={v?.colorLyricGlow ?? '#ff2e93'} onChange={(c) => sv('colorLyricGlow', c)} />
+        <SliderRow id="slider-lyric-stroke" label="Độ dày viền chữ (Outline - tăng độ nét)" min={0} max={8} step={0.5}
+          value={v?.lyricStrokeWidth ?? 0} displayValue={v?.lyricStrokeWidth ? `${v.lyricStrokeWidth}px` : 'Tắt'}
+          onChange={(val) => sv('lyricStrokeWidth', val)} />
+        {(v?.lyricStrokeWidth ?? 0) > 0 && (
+          <ColorPickerRow id="color-lyric-stroke" label="Màu viền chữ"
+            value={v?.colorLyricStroke ?? '#000000'} onChange={(c) => sv('colorLyricStroke', c)} />
+        )}
         <SliderRow id="slider-frame-opacity" label="Độ mờ khung nền chữ (Frame Opacity)" min={0} max={100}
           value={v?.frameOpacity ?? 0} displayValue={`${v?.frameOpacity ?? 0}%`}
           onChange={(val) => sv('frameOpacity', val)} />

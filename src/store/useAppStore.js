@@ -41,6 +41,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       floatEnabled: true, floatSpeed: 1.0, fogIntensity: 30, colorLyricBase: '#ffffff',
       colorLyricActive: '#ff2e93', karaokeSpeed: 1.0, lyricZoom: 1.1,
       lyricBoldEnabled: true, lyricGlow: 10, colorLyricGlow: '#ff2e93',
+      lyricStrokeWidth: 0, colorLyricStroke: '#000000',
       frameOpacity: 25, frameWidth: 500, frameHeight: 180, colorFrameBg: '#000000',
       mainBorderEnabled: true, mainFullEnabled: false, spinEnabled: true, spinSpeed: 1.0,
       fogSpeed: 0.5, watermarkEnabled: false, watermarkFloatEnabled: false,
@@ -62,6 +63,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       floatEnabled: true, floatSpeed: 1.2, fogIntensity: 40, colorLyricBase: '#ffffff',
       colorLyricActive: '#00f0ff', karaokeSpeed: 1.0, lyricZoom: 1.15,
       lyricBoldEnabled: true, lyricGlow: 12, colorLyricGlow: '#00f0ff',
+      lyricStrokeWidth: 0, colorLyricStroke: '#000000',
       frameOpacity: 0, frameWidth: 600, frameHeight: 140, colorFrameBg: '#000000',
       mainBorderEnabled: true, mainFullEnabled: false, spinEnabled: true, spinSpeed: 1.0,
       fogSpeed: 0.5, watermarkEnabled: false, watermarkFloatEnabled: false,
@@ -83,6 +85,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       floatEnabled: true, floatSpeed: 1.0, fogIntensity: 25, colorLyricBase: '#ffffff',
       colorLyricActive: '#10b981', karaokeSpeed: 1.0, lyricZoom: 1.1,
       lyricBoldEnabled: true, lyricGlow: 8, colorLyricGlow: '#10b981',
+      lyricStrokeWidth: 0, colorLyricStroke: '#000000',
       frameOpacity: 15, frameWidth: 550, frameHeight: 150, colorFrameBg: '#000000',
       mainBorderEnabled: true, mainFullEnabled: false, spinEnabled: true, spinSpeed: 1.0,
       fogSpeed: 0.5, watermarkEnabled: false, watermarkFloatEnabled: false,
@@ -110,6 +113,9 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
   mainBgRemoveMode: 'auto', // 'auto' | 'object' | 'person'
   mainBgRemoveThreshold: 0.5,
   mainBgRemoveSoftness: 2,
+  exportResolution: '1080p', // '720p' | '1080p' | '1440p'
+  exportFps: 60,             // 30 | 60
+  exportQuality: 'high',     // 'standard' | 'high' | 'ultra'
 };
 
 // ── localStorage helpers ──────────────────────────────────────────────────────
@@ -137,7 +143,8 @@ function persistGlobal(state) {
     'highlightRules','markKeys','activeLeftTab','activeRightTab',
     'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
     'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
-    'mainBgRemoveEnabled', 'mainBgRemoveMode', 'mainBgRemoveThreshold', 'mainBgRemoveSoftness'
+    'mainBgRemoveEnabled', 'mainBgRemoveMode', 'mainBgRemoveThreshold', 'mainBgRemoveSoftness',
+    'exportResolution', 'exportFps', 'exportQuality'
   ];
   const payload = {};
   keys.forEach((k) => { payload[k] = rest[k]; });

@@ -1,8 +1,7 @@
 /**
  * hooks/useExport.js
- * Video export: WebCodecs (VideoEncoder + AudioEncoder) + mp4-muxer.
- * No FFmpeg dependency — audio is decoded via Web Audio API and encoded
- * with AudioEncoder, then muxed together with mp4-muxer in one pass.
+ * High-quality video export: dedicated Full HD / 2K offscreen canvas +
+ * WebCodecs (H.264 High Profile VBR VideoEncoder + AAC 192kbps AudioEncoder) + mp4-muxer.
  *
  * Required global (index.html script tag):
  *   /js/ffmpeg/mp4-muxer.js  → window.Mp4Muxer
@@ -14,6 +13,108 @@ import { ensureVideoReady, seekVideoForExport } from '../lib/videoSync';
 import { resolveEffectiveAiMode, initMediaPipeSegmenter, segmentFrameWithMediaPipe } from '../lib/aiBgRemover';
 import { showToast } from '../components/ui/Toast';
 
+/**
+ * Computes exact export pixel dimensions, logical layout coordinates, FPS, and
+ * target H.264 bitrate independent of browser zoom or display DPI.
+ */
+export function getExportProfile(activeRatio = '16:9', resolution = '1080p', fps = 60, quality = 'high') {
+  let logicalW = 1280;
+  let logicalH = 720;
+  if (activeRatio === '9:16') { logicalW = 720; logicalH = 1280; }
+  else if (activeRatio === '1:1') { logicalW = 720; logicalH = 720; }
+
+  const scaleMap = { '720p': 1, '1080p': 1.5, '1440p': 2 };
+  const scale = scaleMap[resolution] || 1.5;
+
+  const width = Math.floor((logicalW * scale) / 2) * 2;
+  const height = Math.floor((logicalH * scale) / 2) * 2;
+  const safeFps = fps === 30 ? 30 : 60;
+
+  const baseBitrates = {
+    '720p': { 30: 10_000_000, 60: 14_000_000 },
+    '1080p': { 30: 18_000_000, 60: 26_000_000 },
+    '1440p': { 30: 28_000_000, 60: 40_000_000 },
+  };
+  const qualityMult = quality === 'ultra' ? 1.4 : quality === 'standard' ? 0.65 : 1.0;
+  const baseBps = baseBitrates[resolution]?.[safeFps] || 18_000_000;
+  const bitrate = Math.round(baseBps * qualityMult);
+
+  return {
+    logicalW,
+    logicalH,
+    width,
+    height,
+    fps: safeFps,
+    bitrate,
+    bitrateMbps: Math.round(bitrate / 1_000_000),
+    audioBitrate: 192_000,
+  };
+}
+
+/**
+ * Selects the sharpest supported H.264 VideoEncoder configuration (preferring High Profile
+ * with quality latency mode & variable bitrate for crisp text and smooth gradients).
+ */
+async function selectBestVideoConfig(width, height, fps, bitrate) {
+  const isHighRes = Math.max(width, height) > 1920;
+  const codecCandidates = isHighRes
+    ? ['avc1.640033', 'avc1.640032', 'avc1.4d0033', 'avc1.4d0032', 'avc1.4d002a']
+    : ['avc1.640032', 'avc1.64002a', 'avc1.4d0032', 'avc1.4d002a'];
+
+  const attempts = [];
+  for (const codec of codecCandidates) {
+    attempts.push({
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      bitrateMode: 'variable',
+      latencyMode: 'quality',
+      hardwareAcceleration: 'prefer-hardware',
+    });
+    attempts.push({
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      hardwareAcceleration: 'prefer-hardware',
+    });
+  }
+  // Software fallbacks if hardware encoder doesn't support chosen level/resolution
+  for (const codec of codecCandidates) {
+    attempts.push({
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      bitrateMode: 'variable',
+      latencyMode: 'quality',
+      hardwareAcceleration: 'prefer-software',
+    });
+    attempts.push({
+      codec,
+      width,
+      height,
+      bitrate,
+      framerate: fps,
+      hardwareAcceleration: 'prefer-software',
+    });
+  }
+
+  for (const cfg of attempts) {
+    try {
+      const support = await VideoEncoder.isConfigSupported(cfg);
+      if (support?.supported) return cfg;
+    } catch {
+      // try next candidate
+    }
+  }
+  throw new Error(`Trình duyệt không hỗ trợ xuất H.264 ở độ phân giải ${width}x${height} @ ${fps}fps. Hãy thử giảm xuống 1080p hoặc 30 FPS.`);
+}
+
 export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef) {
   const [isExporting, setIsExporting] = useState(false);
   const [exportPhase, setExportPhase] = useState('');
@@ -21,17 +122,23 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
   const [exportProgress, setExportProgress] = useState(0);
   const [exportStatusText, setExportStatusText] = useState('');
   const [downloadUrl, setDownloadUrl] = useState(null);
+  const [downloadFilename, setDownloadFilename] = useState('video.mp4');
   const [showModal, setShowModal] = useState(false);
-  const [exportDone, setExportDone] = useState(false);
+  const [exportStep, setExportStep] = useState('config'); // 'config' | 'running' | 'done'
   const cancelRef = useRef(false);
+  const prevDownloadUrlRef = useRef(null);
+
+  const openExportModal = useCallback(() => {
+    if (isExporting) return;
+    setExportStep('config');
+    setShowModal(true);
+  }, [isExporting]);
 
   const startExport = useCallback(async () => {
-    const canvas = canvasRef.current;
     const audio = audioRef.current;
-    if (!canvas || !audio) return;
+    if (!audio) return;
 
     const state = useAppStore.getState();
-
 
     if (typeof VideoEncoder === 'undefined') {
       showToast('Trình duyệt không hỗ trợ WebCodecs (VideoEncoder). Hãy dùng Chrome/Edge mới nhất!', 'error', 5000);
@@ -46,13 +153,24 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       return;
     }
 
+    const profile = getExportProfile(
+      state.activeRatio,
+      state.exportResolution || '1080p',
+      state.exportFps || 60,
+      state.exportQuality || 'high'
+    );
+
     cancelRef.current = false;
     setIsExporting(true);
     setShowModal(true);
-    setExportDone(false);
+    setExportStep('running');
+    if (prevDownloadUrlRef.current) {
+      URL.revokeObjectURL(prevDownloadUrlRef.current);
+      prevDownloadUrlRef.current = null;
+    }
     setDownloadUrl(null);
-    setExportPhase('🎵 Đang giải mã âm thanh...');
-    setExportDesc('Đọc file âm thanh và chuẩn bị encoder.');
+    setExportPhase('🎵 Đang chuẩn bị phông chữ & âm thanh...');
+    setExportDesc(`Xuất ${profile.width}×${profile.height} • ${profile.fps} FPS • H.264 High Profile (~${profile.bitrateMbps} Mbps)`);
     setExportProgress(0);
     setExportStatusText('');
 
@@ -67,11 +185,19 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
     const trimEndRaw = state.audioEnd;
     const dur = audio.duration || 60;
     const trimEnd = (!trimEndRaw || trimEndRaw === 'auto' || isNaN(parseFloat(trimEndRaw))) ? dur : parseFloat(trimEndRaw);
-    const totalDuration = trimEnd - trimStart;
-    const fps = 30;
+    const totalDuration = Math.max(0.1, trimEnd - trimStart);
+    const fps = profile.fps;
     const totalFrames = Math.max(1, Math.floor(totalDuration * fps));
 
+    let videoEncoder = null;
+    let audioEncoder = null;
+
     try {
+      // Ensure web fonts are fully loaded before Frame 0 so text renders with the exact crisp font
+      if (document.fonts?.ready) {
+        await document.fonts.ready;
+      }
+
       // ── Step 1: Decode audio ─────────────────────────────────────────────
       let audioBuffer = null;
       try {
@@ -79,7 +205,11 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         if (!audioResp.ok) throw new Error(`HTTP ${audioResp.status}`);
         const arrayBuf = await audioResp.arrayBuffer();
         const offlineCtx = new (window.AudioContext || window.webkitAudioContext)();
-        audioBuffer = await offlineCtx.decodeAudioData(arrayBuf);
+        try {
+          audioBuffer = await offlineCtx.decodeAudioData(arrayBuf);
+        } finally {
+          offlineCtx.close().catch(() => {});
+        }
       } catch (e) {
         console.warn('[Export] Audio decode failed, exporting silent video:', e);
         showToast('Không thể đọc file âm thanh — xuất video không có tiếng.', 'warning', 4000);
@@ -88,13 +218,20 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       const sampleRate = audioBuffer?.sampleRate ?? 44100;
       const numChannels = audioBuffer?.numberOfChannels ?? 2;
 
-      // ── Step 2: Set up Mp4Muxer ──────────────────────────────────────────
-      setExportPhase('⏺ Đang render video...');
-      const exportWidth = Math.floor(canvas.width / 2) * 2;
-      const exportHeight = Math.floor(canvas.height / 2) * 2;
+      // ── Step 2: Dedicated high-resolution offscreen export canvas ────────
+      setExportPhase(`⏺ Đang render video ${profile.width}×${profile.height} @ ${fps}fps...`);
+      const exportWidth = profile.width;
+      const exportHeight = profile.height;
+
+      const exportCanvas = document.createElement('canvas');
+      exportCanvas.width = exportWidth;
+      exportCanvas.height = exportHeight;
+      exportCanvas.dataset.logicalWidth = profile.logicalW;
+      exportCanvas.dataset.logicalHeight = profile.logicalH;
+      const ctx2d = exportCanvas.getContext('2d', { alpha: false });
 
       const muxerOptions = {
-        target: new Mp4Muxer.ArrayBufferTarget(),
+        target: new window.Mp4Muxer.ArrayBufferTarget(),
         video: { codec: 'avc', width: exportWidth, height: exportHeight },
         fastStart: 'in-memory',
       };
@@ -105,43 +242,39 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           sampleRate,
         };
       }
-      const muxer = new Mp4Muxer.Muxer(muxerOptions);
+      const muxer = new window.Mp4Muxer.Muxer(muxerOptions);
 
-      // ── Step 3: VideoEncoder ─────────────────────────────────────────────
-      const videoEncoder = new VideoEncoder({
+      // ── Step 3: VideoEncoder (High Profile VBR quality mode) ─────────────
+      let encoderError = null;
+      videoEncoder = new VideoEncoder({
         output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-        error: (e) => console.error('[VideoEncoder]', e),
+        error: (e) => {
+          console.error('[VideoEncoder]', e);
+          encoderError = e;
+        },
       });
 
-      const videoCfg = {
-        codec: 'avc1.4d002a',
-        width: exportWidth,
-        height: exportHeight,
-        bitrate: 12_000_000,
-        framerate: fps,
-        hardwareAcceleration: 'prefer-hardware',
-      };
-      const videoSupport = await VideoEncoder.isConfigSupported(videoCfg);
-      if (!videoSupport.supported) videoCfg.hardwareAcceleration = 'prefer-software';
+      const videoCfg = await selectBestVideoConfig(exportWidth, exportHeight, fps, profile.bitrate);
       videoEncoder.configure(videoCfg);
 
-      // ── Step 4: AudioEncoder ─────────────────────────────────────────────
-      let audioEncoder = null;
+      // ── Step 4: AudioEncoder (AAC-LC 192 kbps) ───────────────────────────
       if (audioBuffer) {
         audioEncoder = new AudioEncoder({
           output: (chunk, meta) => muxer.addAudioChunk(chunk, meta),
-          error: (e) => console.error('[AudioEncoder]', e),
+          error: (e) => {
+            console.error('[AudioEncoder]', e);
+            encoderError = e;
+          },
         });
         audioEncoder.configure({
           codec: 'mp4a.40.2', // AAC-LC
           numberOfChannels: numChannels,
           sampleRate,
-          bitrate: 128_000,
+          bitrate: profile.audioBitrate,
         });
       }
 
       // ── Step 5: Render video frames ──────────────────────────────────────
-      const ctx2d = canvas.getContext('2d');
       const visuals = state.visuals[state.activeRatio];
       const meta = { songTitle: state.songTitle, songArtist: state.songArtist, songChannel: state.songChannel };
       const bgMediaType = state.bgMediaType || mediaRefs.bgMediaType.current;
@@ -161,13 +294,12 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         mainVideoEffectiveMode === 'person' &&
         Boolean(mediaRefs.mainVideo.current?.src);
 
+      let exportMaskCanvas = null;
       if (useRealtimeVideoPersonAI) {
         setExportDesc('Đang chuẩn bị model AI tách nền cho video...');
         await initMediaPipeSegmenter();
-        if (!mediaRefs.mainVideoMaskCanvas.current) {
-          mediaRefs.mainVideoMaskCanvas.current = document.createElement('canvas');
-        }
-        setExportDesc('Đang render từng frame và tách nền AI...');
+        exportMaskCanvas = document.createElement('canvas');
+        setExportDesc(`Đang render ${exportWidth}×${exportHeight} (${fps} FPS) kèm AI tách nền...`);
       }
 
       const media = {
@@ -187,7 +319,7 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           cutoutImage: mediaRefs.mainCutoutImage?.current || null,
           cutoutGif: mediaRefs.mainCutoutGif?.current || null,
           cutoutVideo: mediaRefs.mainCutoutVideo?.current || null,
-          videoMaskCanvas: useRealtimeVideoPersonAI ? mediaRefs.mainVideoMaskCanvas.current : null,
+          videoMaskCanvas: exportMaskCanvas,
         } : null,
         pipImages: mediaRefs.pipImages.current,
       };
@@ -210,27 +342,23 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       const fadeIn = parseFloat(state.fadeIn) || 0;
       const fadeOut = parseFloat(state.fadeOut) || 0;
 
-      // Reset scroll state so export starts from clean position (same as after seek in preview)
       resetScrollY();
 
       let audioSampleOffset = 0;
       const aacFrameSize = 1024;
-      
-      // Calculate audio sync offset if audioBuffer is shorter than the actual media duration.
-      // This perfectly compensates for decodeAudioData stripping MP4/WEBM edit-list padding (silence).
+
       let syncOffsetSamples = 0;
       if (audioBuffer && audio.duration) {
         const diff = audio.duration - audioBuffer.duration;
         if (diff > 0.05) {
           syncOffsetSamples = Math.floor(diff * sampleRate);
-          console.log(`[Export] Detected decodeAudioData offset: ${diff.toFixed(3)}s. Applying sync padding.`);
         }
       }
 
       const audioStartOffset = audioBuffer ? Math.floor(trimStart * sampleRate) - syncOffsetSamples : 0;
       const totalAudioSamples = Math.floor(totalDuration * sampleRate);
 
-      // Pre-compute audio levels (Beat & Volume) per frame for audio-reactive zoom
+      // Pre-compute audio levels (Beat & Volume) per frame (FPS-normalized decay)
       const precomputedAudioLevels = [];
       if (audioBuffer) {
         const chData = audioBuffer.getChannelData(0);
@@ -238,6 +366,11 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         let smoothBeat = 0;
         let smoothVol = 0;
         let bassHistory = 0.15;
+        const dtScale = 30 / fps; // keep identical beat feel at 30fps and 60fps
+        const beatDecay = Math.pow(0.92, dtScale);
+        const beatAttack = 1 - Math.pow(1 - 0.35, dtScale);
+        const volAlpha = 1 - Math.pow(1 - 0.15, dtScale);
+        const bassAlpha = 1 - Math.pow(1 - 0.05, dtScale);
 
         for (let frame = 0; frame < totalFrames; frame++) {
           const t = Math.max(0, trimStart + frame / fps + (state.exportOffset || 0) / 1000);
@@ -263,16 +396,16 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           const bassRms = count > 0 ? Math.sqrt(bassSq / count) : 0;
           const rawBass = Math.min(1.0, bassRms * 3.8);
 
-          bassHistory = bassHistory * 0.95 + rawBass * 0.05;
+          bassHistory = bassHistory * (1 - bassAlpha) + rawBass * bassAlpha;
           const diff = Math.max(0, rawBass - bassHistory * 0.85);
           const targetBeat = Math.min(1.0, Math.pow(diff * 2.2, 1.2));
 
           if (targetBeat > smoothBeat) {
-            smoothBeat += (targetBeat - smoothBeat) * 0.35;
+            smoothBeat += (targetBeat - smoothBeat) * beatAttack;
           } else {
-            smoothBeat *= 0.92;
+            smoothBeat *= beatDecay;
           }
-          smoothVol = smoothVol * 0.85 + Math.min(1.0, rms * 3.0) * 0.15;
+          smoothVol = smoothVol * (1 - volAlpha) + Math.min(1.0, rms * 3.0) * volAlpha;
 
           precomputedAudioLevels.push({
             beat: smoothBeat,
@@ -283,10 +416,10 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
 
       for (let frame = 0; frame < totalFrames; frame++) {
         if (cancelRef.current) break;
+        if (encoderError) throw encoderError;
 
         const t = Math.max(0, trimStart + frame / fps + (state.exportOffset || 0) / 1000);
 
-        // Sync video times to render timestamp 't' (looping seamlessly if shorter than audio)
         const seekTasks = [];
         if (media.bgMediaType === 'video' && media.bgVideo?.src) {
           seekTasks.push(seekVideoForExport(media.bgVideo, t, media.bgMediaLoop));
@@ -298,27 +431,36 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           await Promise.all(seekTasks);
         }
 
-        // Apply per-frame real-time MediaPipe AI cutout for exported video frames
-        if (useRealtimeVideoPersonAI && media.mainVideo?.readyState >= 2) {
-          segmentFrameWithMediaPipe(media.mainVideo, mediaRefs.mainVideoMaskCanvas.current, {
+        if (useRealtimeVideoPersonAI && exportMaskCanvas && media.mainVideo?.readyState >= 2) {
+          segmentFrameWithMediaPipe(media.mainVideo, exportMaskCanvas, {
             threshold: state.mainBgRemoveThreshold ?? 0.5,
             softness: state.mainBgRemoveSoftness ?? 2,
           });
         }
 
-        // Draw frame with audio-reactive level
         const currentAudioLevel = precomputedAudioLevels[frame] || { beat: 0, volume: 0 };
-        renderFrame(ctx2d, canvas, t, visuals, meta, state.lyrics, media, state.highlightRules, audio.duration || 60, state.pips, currentAudioLevel);
+        renderFrame(
+          ctx2d,
+          exportCanvas,
+          t,
+          visuals,
+          meta,
+          state.lyrics,
+          media,
+          state.highlightRules,
+          audio.duration || 60,
+          state.pips,
+          currentAudioLevel
+        );
 
-        // Encode video frame
-        const videoFrame = new VideoFrame(canvas, {
+        const videoFrame = new VideoFrame(exportCanvas, {
           timestamp: Math.round((frame / fps) * 1_000_000),
           duration: Math.round(1_000_000 / fps),
         });
 
         if (videoEncoder.state === 'closed') {
           videoFrame.close();
-          throw new Error('VideoEncoder bị đóng đột ngột. Vui lòng thử khởi động lại trình duyệt hoặc dùng Chrome/Edge bản mới nhất!');
+          throw new Error('VideoEncoder bị đóng đột ngột. Vui lòng thử giảm độ phân giải/FPS hoặc dùng Chrome/Edge bản mới nhất!');
         }
         while (videoEncoder.encodeQueueSize >= 5) {
           await new Promise((r) => setTimeout(r, 5));
@@ -338,7 +480,6 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
             const remaining = totalAudioSamples - audioSampleOffset;
             const chunkSize = Math.min(aacFrameSize, remaining);
 
-            // Wait for full AAC frame unless it's the very last chunk of the file
             if (chunkSize < aacFrameSize && frame < totalFrames - 1) {
               break;
             }
@@ -356,10 +497,8 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
                   sample = src[actualIndex];
                 }
 
-                // Apply volume
                 sample *= volumeFactor;
 
-                // Fade in/out
                 const elapsed = (audioSampleOffset + s) / sampleRate;
                 if (fadeIn > 0 && elapsed < fadeIn) {
                   sample *= Math.max(0, elapsed / fadeIn);
@@ -396,7 +535,7 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           }
         }
 
-        if (frame % 15 === 0) {
+        if (frame % Math.max(10, Math.floor(fps / 2)) === 0) {
           const pct = Math.round((frame / totalFrames) * 90);
           setExportProgress(pct);
           setExportStatusText(`Đang render: ${frame}/${totalFrames} frames (${pct}%)`);
@@ -410,10 +549,9 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         return;
       }
 
-
       // ── Step 6: Flush & finalise ─────────────────────────────────────────
       setExportPhase('✅ Đang hoàn thiện file MP4...');
-      setExportDesc('Ghép video và âm thanh vào một file MP4.');
+      setExportDesc(`Ghép video ${exportWidth}×${exportHeight} (${fps} FPS) và âm thanh AAC 192 kbps.`);
       setExportProgress(93);
       setExportStatusText('Đang flush encoders...');
 
@@ -424,33 +562,36 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       const outputBuf = muxer.target.buffer;
       const blob = new Blob([outputBuf], { type: 'video/mp4' });
       const url = URL.createObjectURL(blob);
+      const safeName = `${(state.songTitle || 'video').replace(/[<>:"/\\|?*]+/g, '_')}_${state.exportResolution || '1080p'}.mp4`;
 
+      prevDownloadUrlRef.current = url;
       setDownloadUrl(url);
+      setDownloadFilename(safeName);
       setExportProgress(100);
-      setExportStatusText('Hoàn tất!');
-      setExportDone(true);
-      showToast('Xuất video MP4 thành công! 🎉', 'success', 4000);
+      setExportStatusText(`Hoàn tất (${(blob.size / (1024 * 1024)).toFixed(1)} MB)!`);
+      setExportStep('done');
+      showToast(`Xuất video MP4 ${exportWidth}×${exportHeight} thành công! 🎉`, 'success', 4000);
 
-      // Auto trigger download!
+      // Auto trigger download
       const a = document.createElement('a');
       a.href = url;
-      a.download = `${state.songTitle || 'video'}.mp4`;
+      a.download = safeName;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-
     } catch (err) {
       console.error('[Export Error]', err);
       showToast('Xuất video thất bại: ' + (err?.message || String(err)), 'error', 6000);
       setShowModal(false);
     } finally {
+      try { if (videoEncoder && videoEncoder.state !== 'closed') videoEncoder.close(); } catch { /* ignore */ }
+      try { if (audioEncoder && audioEncoder.state !== 'closed') audioEncoder.close(); } catch { /* ignore */ }
       setIsExporting(false);
-      // Restore speaker gain
       if (speakerGainRef.current && audioCtxRef.current) {
         speakerGainRef.current.gain.setValueAtTime(1, audioCtxRef.current.currentTime);
       }
     }
-  }, [canvasRef, audioRef, mediaRefs, speakerGainRef, audioCtxRef]);
+  }, [audioRef, mediaRefs, speakerGainRef, audioCtxRef]);
 
   const cancelExport = useCallback(() => {
     cancelRef.current = true;
@@ -459,11 +600,25 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
     showToast('Đã hủy xuất video.', 'info');
   }, []);
 
-  const closeModal = useCallback(() => { setShowModal(false); }, []);
+  const closeModal = useCallback(() => {
+    if (isExporting) return;
+    setShowModal(false);
+  }, [isExporting]);
 
   return {
-    isExporting, showModal, exportDone,
-    exportPhase, exportDesc, exportProgress, exportStatusText, downloadUrl,
-    startExport, cancelExport, closeModal,
+    isExporting,
+    showModal,
+    exportStep,
+    exportDone: exportStep === 'done',
+    exportPhase,
+    exportDesc,
+    exportProgress,
+    exportStatusText,
+    downloadUrl,
+    downloadFilename,
+    openExportModal,
+    startExport,
+    cancelExport,
+    closeModal,
   };
 }

@@ -2,7 +2,7 @@
  * lib/canvasRenderer.js
  * Pure canvas drawing functions. No React, no store — receives all data as arguments.
  */
-import { getAnimatedFrameAtTime } from './animatedImage';
+import { getAnimatedFrameAtTime } from './animatedImage.js';
 
 function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true, bgRemove = null) {
   if (mediaType === 'image') {
@@ -43,72 +43,104 @@ function getSourceDimensions(source, fallbackW, fallbackH) {
   return { sw, sh };
 }
 
-// ── Fog particles (module-level singleton) ────────────────────────────────────
+// ── Fog particles (module-level seeded pool, deterministic wrt curTime) ───────
 const fogParticles = [];
 export function initFogParticles() {
   fogParticles.length = 0;
   for (let i = 0; i < 20; i++) {
     fogParticles.push({
-      x: Math.random() * 120 - 10,
-      y: Math.random() * 120 - 10,
+      x0: Math.random() * 120 - 10,
+      y0: Math.random() * 120 - 10,
       r: 80 + Math.random() * 150,
-      dx: 0.02 + Math.random() * 0.05,
-      dy: (Math.random() - 0.5) * 0.02,
+      vx: (0.02 + Math.random() * 0.05) * 60, // percent per second at speed 0.5
+      vy: ((Math.random() - 0.5) * 0.02) * 60,
       opacity: 0.05 + Math.random() * 0.15,
     });
   }
 }
 
-// ── Firefly particles ─────────────────────────────────────────────────────────
+// ── Firefly particles (seeded pool, deterministic wrt curTime) ────────────────
 const fireflyParticles = [];
 export function initFireflyParticles() {
   fireflyParticles.length = 0;
-  // Khởi tạo tối đa 200 đom đóm
   for (let i = 0; i < 200; i++) {
     fireflyParticles.push({
-      x: Math.random() * 100,
-      y: Math.random() * 100,
+      x0: Math.random() * 100,
+      y0: Math.random() * 100,
       r: Math.random() * 2 + 1,
-      baseDx: (Math.random() - 0.5) * 0.2,
-      baseDy: (Math.random() - 0.5) * 0.2,
+      vx: (Math.random() - 0.5) * 12,
+      vy: (Math.random() - 0.5) * 12,
+      upSpeed: 4 + Math.random() * 8,
       phase: Math.random() * Math.PI * 2,
       blinkSpeed: Math.random() * 2 + 1,
-      targetX: Math.random() * 100,
-      targetY: Math.random() * 100,
+      orbitAmpX: 8 + Math.random() * 18,
+      orbitAmpY: 8 + Math.random() * 18,
+      orbitFreqX: 0.25 + Math.random() * 0.45,
+      orbitFreqY: 0.25 + Math.random() * 0.45,
+      borderSide: i % 4, // 0=top, 1=right, 2=bottom, 3=left
+      borderBand: Math.random() * 14,
     });
   }
 }
 
-// ── Scroll LERP state (Now stateless, resetScrollY kept for API compatibility) ──
+// ── Scroll LERP state (Stateless, resetScrollY kept for API compatibility) ───
 export function resetScrollY() {}
+
+// ── Reusable offscreen canvas for crisp, zero-bleed karaoke glow compositing ─
+let karaokeLayerCanvas = null;
+let karaokeLayerCtx = null;
+function getKaraokeLayer(physW, physH) {
+  if (typeof document === 'undefined') return null;
+  if (!karaokeLayerCanvas) {
+    karaokeLayerCanvas = document.createElement('canvas');
+    karaokeLayerCtx = karaokeLayerCanvas.getContext('2d');
+  }
+  if (karaokeLayerCanvas.width < physW || karaokeLayerCanvas.height < physH) {
+    karaokeLayerCanvas.width = Math.max(karaokeLayerCanvas.width, physW);
+    karaokeLayerCanvas.height = Math.max(karaokeLayerCanvas.height, physH);
+  }
+  return { canvas: karaokeLayerCanvas, ctx: karaokeLayerCtx };
+}
 
 // ── Main render entry ─────────────────────────────────────────────────────────
 /**
  * Renders one frame onto the given canvas context.
- *
- * @param {CanvasRenderingContext2D} ctx
- * @param {HTMLCanvasElement} canvas
- * @param {number} curTime        - current audio time (seconds)
- * @param {object} visuals        - visual settings for the active ratio
- * @param {object} meta           - { songTitle, songArtist, songChannel }
- * @param {Array}  lyrics         - [{ text, time }]
- * @param {object} media          - { bgImage, bgVideo, bgMediaType, mainImage, mainVideo, mainMediaType }
- * @param {Array}  highlightRules - [{ pattern, close, color }]
- * @param {number} audioDuration  - total audio duration in seconds
+ * Decouples logical layout dimensions (`dataset.logicalWidth/Height`) from physical
+ * output pixel resolution (e.g. 1920x1080, 1080x1920, 2560x1440) for razor-sharp output.
  */
-export function renderFrame(ctx, canvas, curTime, visuals, meta, lyrics, media, highlightRules = [], audioDuration = 60, pips = [], audioLevel = { beat: 0, volume: 0 }) {
+export function renderFrame(
+  ctx,
+  canvas,
+  curTime,
+  visuals,
+  meta,
+  lyrics,
+  media,
+  highlightRules = [],
+  audioDuration = 60,
+  pips = [],
+  audioLevel = { beat: 0, volume: 0 }
+) {
   let w = canvas.width;
   let h = canvas.height;
+  let renderScale = 1;
 
   ctx.save();
-  
-  // High-DPI scaling for sharp rendering
+
+  // Compute true logical -> physical scale from canvas dimensions (independent of window DPR/zoom)
   if (canvas.dataset.logicalWidth && canvas.dataset.logicalHeight) {
-    const dpr = window.devicePixelRatio || 1;
     w = parseFloat(canvas.dataset.logicalWidth);
     h = parseFloat(canvas.dataset.logicalHeight);
-    ctx.scale(dpr, dpr);
+    const scaleX = canvas.width / w;
+    const scaleY = canvas.height / h;
+    renderScale = (scaleX + scaleY) / 2;
+    ctx.scale(scaleX, scaleY);
   }
+
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.lineJoin = 'round';
+  ctx.miterLimit = 2;
 
   // Clear
   ctx.fillStyle = '#000000';
@@ -121,7 +153,7 @@ export function renderFrame(ctx, canvas, curTime, visuals, meta, lyrics, media, 
 
   // 1. Background
   if (media.bgMediaType !== 'none') {
-    drawBackground(ctx, w, h, curTime, visuals, media);
+    drawBackground(ctx, w, h, curTime, visuals, media, renderScale);
   }
 
   // 2. Dark overlay
@@ -133,18 +165,18 @@ export function renderFrame(ctx, canvas, curTime, visuals, meta, lyrics, media, 
   // 3. Song info
   drawSongInfo(ctx, w, h, visuals, meta, highlightRules);
 
-  // 4. Main media (disc / image / video)
+  // 4. Main media (disc / image / GIF / video)
   let mainOffset = { x: 0, y: 0 };
   if (media.mainMediaType !== 'none') {
     mainOffset = drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel);
   }
 
-  // 5. Fog
+  // 5. Fog (deterministic wrt curTime)
   if (visuals.fogIntensity > 0) {
-    drawFog(ctx, w, h, visuals.fogIntensity / 100, visuals);
+    drawFog(ctx, w, h, curTime, visuals.fogIntensity / 100, visuals);
   }
 
-  // 5.5 Fireflies
+  // 5.5 Fireflies (deterministic wrt curTime, fast radial gradient glow)
   if (visuals.fireflyEnabled) {
     drawFireflies(ctx, w, h, curTime, visuals);
   }
@@ -160,18 +192,18 @@ export function renderFrame(ctx, canvas, curTime, visuals, meta, lyrics, media, 
   }
 
   // 6. Watermark
-  drawWatermark(ctx, w, h, visuals, mainOffset);
+  drawWatermark(ctx, w, h, visuals, mainOffset, renderScale);
 
   // 7. Lyrics
-  drawLyrics(ctx, w, h, curTime, visuals, lyrics, highlightRules, audioDuration);
+  drawLyrics(ctx, w, h, curTime, visuals, lyrics, highlightRules, audioDuration, renderScale);
 
   ctx.restore();
 }
 
 // ── Background ────────────────────────────────────────────────────────────────
-function drawBackground(ctx, w, h, curTime, visuals, media) {
+function drawBackground(ctx, w, h, curTime, visuals, media, renderScale = 1) {
   ctx.save();
-  
+
   if (visuals.bgFloatEnabled) {
     const bgScale = 1.1;
     const speed = visuals.bgFloatSpeed || 1.0;
@@ -194,13 +226,15 @@ function drawBackground(ctx, w, h, curTime, visuals, media) {
 
   if (bgSource) {
     loaded = true;
+    // Use drawCover so background media preserves natural aspect ratio across 16:9, 9:16, 1:1
     if (visuals.bgBlur > 0) {
-      ctx.filter = `blur(${visuals.bgBlur}px)`;
+      const scaledBlur = visuals.bgBlur * renderScale;
+      ctx.filter = `blur(${scaledBlur.toFixed(2)}px)`;
       const b = visuals.bgBlur * 2;
-      ctx.drawImage(bgSource, -b, -b, w + b * 2, h + b * 2);
+      drawCover(ctx, bgSource, -b, -b, w + b * 2, h + b * 2);
       ctx.filter = 'none';
     } else {
-      ctx.drawImage(bgSource, 0, 0, w, h);
+      drawCover(ctx, bgSource, 0, 0, w, h);
     }
   }
 
@@ -221,18 +255,19 @@ function drawSongInfo(ctx, w, h, visuals, meta, rules) {
   const x = ((visuals.songInfoX || 50) / 100) * w;
   const y = ((visuals.songInfoY || 8) / 100) * h;
   ctx.textAlign = visuals.songInfoAlign || 'center';
-  ctx.font = `bold ${fs}px Outfit`;
-  drawHighlightedText(ctx, meta.songTitle || '', x, y, fs, 'rgba(255,255,255,0.9)', rules);
-  ctx.font = `normal ${Math.round(fs * 0.75)}px Outfit`;
+  ctx.textBaseline = 'alphabetic';
+  ctx.font = `bold ${fs}px "Outfit", sans-serif`;
+  drawHighlightedText(ctx, meta.songTitle || '', x, y, fs, 'rgba(255,255,255,0.92)', rules);
+  ctx.font = `normal ${Math.round(fs * 0.75)}px "Outfit", sans-serif`;
   const parts = [];
   if (meta.songArtist) parts.push(meta.songArtist);
   if (meta.songChannel) parts.push(meta.songChannel);
   const sub = parts.join(' - ');
-  drawHighlightedText(ctx, sub, x, y + fs * 1.4, Math.round(fs * 0.75), 'rgba(255,255,255,0.6)', rules);
+  drawHighlightedText(ctx, sub, x, y + fs * 1.4, Math.round(fs * 0.75), 'rgba(255,255,255,0.65)', rules);
   ctx.restore();
 }
 
-// ── Main Media (disc / image / video) ────────────────────────────────────────
+// ── Main Media (disc / image / GIF / video) ──────────────────────────────────
 function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 0, volume: 0 }) {
   const mainXPixel = (visuals.mainX / 100) * w;
   let mainYPixel = (visuals.mainY / 100) * h;
@@ -254,31 +289,21 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
     const mode = visuals.scaleMode || 'beat';
 
     if (mode === 'heartbeat') {
-      // Heartbeat Effect: Mô phỏng nhịp tim đập 2 nhịp (lub-dub) êm ái bằng đường cong Gaussian
       const period = 1.0 / (Math.max(0.1, speed) * 1.15);
       const phase = ((curTime % period) + period) % period;
-      const t = phase / period; // 0.0 -> 1.0
-
-      // Nhịp 1 (LUB) mềm mại
+      const t = phase / period;
       const d1 = (t - 0.10) / 0.055;
       const p1 = Math.exp(-d1 * d1);
-
-      // Nhịp 2 (DUB) nhẹ nhàng
       const d2 = (t - 0.25) / 0.05;
       const p2 = Math.exp(-d2 * d2) * 0.65;
-
-      const beatVal = Math.max(p1, p2);
-      scaleFactor += beatVal * intensity;
+      scaleFactor += Math.max(p1, p2) * intensity;
     } else if (mode === 'pulse') {
-      // Pulse Effect: Dao động nhịp nhàng, êm dịu như hơi thở (smoothstep easing)
       const raw = (Math.sin(curTime * Math.PI * 2 * speed * 0.8) + 1) / 2;
       const smoothPulse = raw * raw * (3 - 2 * raw);
       scaleFactor += smoothPulse * intensity;
     } else if (mode === 'beat') {
-      // Beat Sync Zoom: Phóng to theo nhịp beat / bass của nhạc với độ đàn hồi mượt mà
       const beatVal = audioLevel && audioLevel.beat !== undefined ? audioLevel.beat : 0;
       if (beatVal > 0) {
-        // Làm dịu bằng đường cong sin để nhịp nảy nhẹ nhàng, không bị giật sốc
         const softBeat = Math.sin(Math.min(1.0, beatVal * sensitivity) * (Math.PI / 2));
         scaleFactor += softBeat * intensity;
       } else {
@@ -286,7 +311,6 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
         scaleFactor += fb * intensity * 0.15;
       }
     } else if (mode === 'audio') {
-      // Audio Reactive Scale: Thay đổi theo cường độ âm thanh với chuyển động mềm
       const volVal = audioLevel && audioLevel.volume !== undefined ? audioLevel.volume : 0;
       if (volVal > 0) {
         const softVol = Math.sin(Math.min(1.0, volVal * sensitivity) * (Math.PI / 2));
@@ -299,7 +323,6 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
   }
 
   const size = baseSize * scaleFactor;
-
   const spinEnabled = visuals.spinEnabled !== false;
   const rotationAngle = spinEnabled ? curTime * 0.72 * (visuals.spinSpeed || 1.0) : 0;
 
@@ -361,19 +384,21 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
   return offset;
 }
 
-// ── Fog ───────────────────────────────────────────────────────────────────────
-function drawFog(ctx, w, h, intensity, visuals) {
+// ── Fog (deterministic wrt curTime, identical speed at 30fps / 60fps / 144Hz) ─
+function drawFog(ctx, w, h, curTime, intensity, visuals) {
   ctx.save();
   const speedMult = visuals.fogSpeed !== undefined ? visuals.fogSpeed : 0.5;
-  fogParticles.forEach((p) => {
-    p.x += p.dx * (speedMult / 0.5);
-    p.y += p.dy * (speedMult / 0.5);
-    if (p.x * (w / 100) > w + p.r) p.x = -p.r / (w / 100);
-    if (p.y * (h / 100) > h + p.r) p.y = -p.r / (h / 100);
-    if (p.y * (h / 100) < -p.r) p.y = (h + p.r) / (h / 100);
+  const t = Math.max(0, curTime || 0);
+  const speedRatio = speedMult / 0.5;
 
-    const px = p.x * (w / 100);
-    const py = p.y * (h / 100);
+  fogParticles.forEach((p) => {
+    const spanX = w + p.r * 2;
+    const spanY = h + p.r * 2;
+    const rawX = p.x0 * (w / 100) + p.vx * speedRatio * t * (w / 100) + p.r;
+    const rawY = p.y0 * (h / 100) + p.vy * speedRatio * t * (h / 100) + p.r;
+    const px = (((rawX % spanX) + spanX) % spanX) - p.r;
+    const py = (((rawY % spanY) + spanY) % spanY) - p.r;
+
     const grad = ctx.createRadialGradient(px, py, 0, px, py, p.r);
     grad.addColorStop(0, `rgba(220,225,255,${p.opacity * intensity})`);
     grad.addColorStop(0.5, `rgba(220,225,255,${p.opacity * intensity * 0.3})`);
@@ -386,59 +411,56 @@ function drawFog(ctx, w, h, intensity, visuals) {
   ctx.restore();
 }
 
-// ── Fireflies ─────────────────────────────────────────────────────────────────
+// ── Fireflies (deterministic wrt curTime, smooth radial glow without shadowBlur)
 function drawFireflies(ctx, w, h, curTime, visuals) {
   const count = visuals.fireflyCount !== undefined ? visuals.fireflyCount : 50;
   const speed = visuals.fireflySpeed !== undefined ? visuals.fireflySpeed : 1.0;
   const color = visuals.fireflyColor || '#f59e0b';
-  const direction = visuals.fireflyDirection || 'random'; // random, border, center, up
+  const direction = visuals.fireflyDirection || 'random';
+  const t = Math.max(0, curTime || 0);
 
   ctx.save();
   const activeParticles = fireflyParticles.slice(0, count);
-  
+
   activeParticles.forEach((p) => {
-    // Movement logic
-    if (direction === 'random') {
-      p.x += p.baseDx * speed;
-      p.y += p.baseDy * speed;
-      // Wrap around
-      if (p.x > 105) p.x = -5; if (p.x < -5) p.x = 105;
-      if (p.y > 105) p.y = -5; if (p.y < -5) p.y = 105;
-    } else if (direction === 'up') {
-      p.y -= Math.abs(p.baseDy) * speed * 2;
-      p.x += (Math.sin(curTime * p.blinkSpeed + p.phase) * 0.1) * speed;
-      if (p.y < -5) { p.y = 105; p.x = Math.random() * 100; }
-    } else if (direction === 'center' || direction === 'border') {
-      if (Math.random() < 0.02 * speed) {
-         if (direction === 'center') {
-            p.targetX = 30 + Math.random() * 40; // 30-70%
-            p.targetY = 30 + Math.random() * 40; // 30-70%
-         } else {
-            // border
-            if (Math.random() < 0.5) {
-                p.targetX = Math.random() < 0.5 ? -5 + Math.random() * 20 : 85 + Math.random() * 20;
-                p.targetY = Math.random() * 100;
-            } else {
-                p.targetX = Math.random() * 100;
-                p.targetY = Math.random() < 0.5 ? -5 + Math.random() * 20 : 85 + Math.random() * 20;
-            }
-         }
-      }
-      p.x += (p.targetX - p.x) * 0.01 * speed;
-      p.y += (p.targetY - p.y) * 0.01 * speed;
-      p.x += (Math.random() - 0.5) * 0.2 * speed; // jitter
-      p.y += (Math.random() - 0.5) * 0.2 * speed;
+    let xPct;
+    let yPct;
+
+    if (direction === 'up') {
+      const span = 110;
+      yPct = 105 - ((((105 - p.y0) + p.upSpeed * speed * t) % span + span) % span);
+      xPct = p.x0 + Math.sin(t * p.blinkSpeed * speed + p.phase) * 3.5;
+    } else if (direction === 'center') {
+      xPct = 50 + Math.sin(t * p.orbitFreqX * speed + p.phase) * p.orbitAmpX;
+      yPct = 50 + Math.cos(t * p.orbitFreqY * speed + p.phase * 1.3) * p.orbitAmpY;
+    } else if (direction === 'border') {
+      const drift = (((p.x0 + t * 5 * speed) % 100) + 100) % 100;
+      const wobble = Math.sin(t * p.orbitFreqX * speed + p.phase) * 3;
+      if (p.borderSide === 0) { xPct = drift; yPct = p.borderBand + wobble; }
+      else if (p.borderSide === 1) { xPct = 100 - p.borderBand + wobble; yPct = drift; }
+      else if (p.borderSide === 2) { xPct = 100 - drift; yPct = 100 - p.borderBand + wobble; }
+      else { xPct = p.borderBand + wobble; yPct = 100 - drift; }
+    } else {
+      // 'random'
+      const span = 110;
+      xPct = ((((p.x0 + 5 + p.vx * speed * t) % span) + span) % span) - 5;
+      yPct = ((((p.y0 + 5 + p.vy * speed * t) % span) + span) % span) - 5;
     }
 
-    const px = p.x * (w / 100);
-    const py = p.y * (h / 100);
-    const opacity = (Math.sin(curTime * p.blinkSpeed + p.phase) + 1) / 2; // 0 to 1
+    const px = xPct * (w / 100);
+    const py = yPct * (h / 100);
+    const opacity = (Math.sin(t * p.blinkSpeed + p.phase) + 1) / 2;
+    if (opacity < 0.02) return;
 
+    // Soft outer halo via radial gradient (fast & crisp at 1080p/2K 60fps)
+    const haloR = p.r * 3.8;
+    const grad = ctx.createRadialGradient(px, py, 0, px, py, haloR);
+    grad.addColorStop(0, hexToRgba(color, opacity));
+    grad.addColorStop(0.35, hexToRgba(color, opacity * 0.55));
+    grad.addColorStop(1, hexToRgba(color, 0));
     ctx.beginPath();
-    ctx.arc(px, py, p.r, 0, Math.PI * 2);
-    ctx.fillStyle = hexToRgba(color, opacity);
-    ctx.shadowColor = color;
-    ctx.shadowBlur = p.r * 4 * opacity;
+    ctx.arc(px, py, haloR, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
     ctx.fill();
   });
   ctx.restore();
@@ -447,7 +469,7 @@ function drawFireflies(ctx, w, h, curTime, visuals) {
 // ── PIP ───────────────────────────────────────────────────────────────────────
 function drawPip(ctx, w, h, curTime, pip, pipImage) {
   const { startTime = 0, endTime = 0, fadeIn = 0.5, fadeOut = 0.5, x = 50, y = 50, size = 200, shape = 'rectangle', borderRadius = 12 } = pip;
-  
+
   if (startTime > 0 && curTime < startTime) return;
   if (endTime > 0 && curTime > endTime) return;
 
@@ -458,7 +480,7 @@ function drawPip(ctx, w, h, curTime, pip, pipImage) {
     opacity = (endTime - curTime) / fadeOut;
   }
   opacity = Math.max(0, Math.min(1, opacity));
-  
+
   if (opacity <= 0) return;
 
   const xPixel = (x / 100) * w;
@@ -466,7 +488,7 @@ function drawPip(ctx, w, h, curTime, pip, pipImage) {
 
   ctx.save();
   ctx.globalAlpha = opacity;
-  
+
   const imgW = pipImage && pipImage.naturalWidth ? pipImage.naturalWidth : size;
   const imgH = pipImage && pipImage.naturalHeight ? pipImage.naturalHeight : size;
   const scale = size / Math.max(imgW, imgH);
@@ -502,8 +524,7 @@ function drawPip(ctx, w, h, curTime, pip, pipImage) {
     ctx.textBaseline = 'middle';
     ctx.fillText('Chưa có ảnh', 0, 0);
   }
-  
-  // Optional border for PIP
+
   ctx.strokeStyle = 'rgba(255,255,255,0.15)';
   ctx.lineWidth = 2;
   ctx.stroke();
@@ -512,7 +533,7 @@ function drawPip(ctx, w, h, curTime, pip, pipImage) {
 }
 
 // ── Lyrics ────────────────────────────────────────────────────────────────────
-function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
+function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, renderScale = 1) {
   if (!lyrics.length) return;
 
   let activeIndex = -1;
@@ -523,6 +544,7 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
       if (curTime >= t) activeIndex = i;
     }
   }
+  const hasReachedFirstLyric = activeIndex !== -1;
   if (activeIndex === -1) activeIndex = 0;
 
   const lyricX = (visuals.lyricX / 100) * w;
@@ -548,10 +570,11 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
   const linesAbove = visuals.linesAbove;
   const linesBelow = visuals.linesBelow === 'auto' ? 1 : visuals.linesBelow;
 
-  // Smooth frame-rate-independent scroll transition (stateless)
+  // Smooth frame-rate-independent scroll transition respecting visuals.transitionSpeed
   const targetScrollY = blockY[activeIndex];
   const transitionEnabled = visuals.transitionEnabled !== false;
   let currentScrollY = targetScrollY;
+  let isScrolling = false;
 
   if (transitionEnabled && activeIndex > 0 && lyrics.length > 0) {
     const activeLyr = lyrics[activeIndex];
@@ -560,12 +583,15 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
       const tStart = activeLyr.time;
       const tPrev = prevLyr.time;
       const gap = tStart - tPrev;
-      const duration = Math.min(0.35, gap > 0 ? gap : 0.35);
+      const speedSetting = Math.max(0.02, visuals.transitionSpeed ?? 0.1);
+      const baseDur = Math.max(0.08, Math.min(0.85, 0.035 / speedSetting));
+      const duration = Math.min(baseDur, gap > 0 ? gap : baseDur);
       if (curTime < tStart + duration) {
         const elapsed = curTime - tStart;
         if (elapsed >= 0) {
+          isScrolling = true;
           const progress = elapsed / duration;
-          const ease = progress * progress * (3 - 2 * progress); // smoothstep
+          const ease = progress * progress * (3 - 2 * progress);
           const prevScrollY = blockY[activeIndex - 1];
           currentScrollY = prevScrollY + (targetScrollY - prevScrollY) * ease;
         } else {
@@ -593,69 +619,95 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
     ctx.restore();
   }
 
+  const strokeWidth = Math.max(0, visuals.lyricStrokeWidth || 0);
+  const strokeColorBase = visuals.colorLyricStroke || '#000000';
+  const rawGlow = Math.max(0, visuals.lyricGlow || 0);
+  const scaledGlow = rawGlow * renderScale;
+  const glowColor = visuals.colorLyricGlow || visuals.colorLyricActive;
+
   for (let i = startIdx; i <= endIdx; i++) {
     const isActive = i === activeIndex;
-    const yPos = lyricY + blockY[i] - currentScrollY;
+    const rawYPos = lyricY + blockY[i] - currentScrollY;
+    // Snap stationary lines to pixel grid for sharper text rendering
+    const yPos = isScrolling ? rawYPos : Math.round(rawYPos);
     const scale = isActive ? (visuals.lyricZoom || 1.1) : 1.0;
 
     let lineOpacity = 1.0;
     if (!isActive) {
       const topY = lyricY - linesAbove * lineSpacing;
       const bottomY = lyricY + linesBelow * lineSpacing;
-      
       let progressDown = 0;
       if (bottomY > topY) {
         progressDown = (yPos - topY) / (bottomY - topY);
       }
       progressDown = Math.max(0, Math.min(1, progressDown));
-      
-      // Mờ dần từ trên xuống dưới: trên cùng (0) -> 0.85, dưới cùng (1) -> 0.1
       lineOpacity = 0.85 - (0.75 * progressDown);
     }
 
     ctx.save();
+    ctx.textBaseline = 'alphabetic';
+    // Always start clean with zero shadow — glow is applied ONLY to sung/active text!
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
+
     if (isActive) {
       const weight = visuals.lyricBoldEnabled !== false ? 'bold' : 'normal';
-      ctx.font = `${weight} ${fontSize * scale}px "${visuals.lyricFontFamily}"`;
+      ctx.font = `${weight} ${fontSize * scale}px "${visuals.lyricFontFamily}", sans-serif`;
       ctx.fillStyle = visuals.colorLyricBase;
-      if (visuals.lyricGlow > 0) {
-        ctx.shadowColor = visuals.colorLyricGlow;
-        ctx.shadowBlur = visuals.lyricGlow;
-      }
     } else {
-      ctx.font = `normal ${fontSize}px "${visuals.lyricFontFamily}"`;
+      ctx.font = `normal ${fontSize}px "${visuals.lyricFontFamily}", sans-serif`;
       ctx.fillStyle = hexToRgba(visuals.colorLyricBase, lineOpacity);
-      ctx.shadowBlur = 0;
     }
 
     let textX = lyricX;
     if (visuals.lyricAlign === 'center') ctx.textAlign = 'center';
     else if (visuals.lyricAlign === 'left') { ctx.textAlign = 'left'; textX = lyricX - (visuals.frameWidth ? visuals.frameWidth / 2.2 : 200); }
     else if (visuals.lyricAlign === 'right') { ctx.textAlign = 'right'; textX = lyricX + (visuals.frameWidth ? visuals.frameWidth / 2.2 : 200); }
+    if (!isScrolling) textX = Math.round(textX);
 
     const subLines = subLinesArray[i];
     const karaokeSpeedMult = visuals.karaokeSpeed !== undefined ? visuals.karaokeSpeed : 1.0;
     const karaokeEnabled = visuals.karaokeEnabled !== false && karaokeSpeedMult > 0;
-    const karaokeMode = visuals.karaokeMode || 'char'; // 'char' | 'word'
+    const karaokeMode = visuals.karaokeMode || 'char';
     const highlightScale = visuals.highlightFontScale !== undefined ? visuals.highlightFontScale : 1.0;
-    const baseColorEnabled = visuals.lyricBaseColorEnabled !== false; // mặc định true
+    const baseColorEnabled = visuals.lyricBaseColorEnabled !== false;
+    const activeFontSize = isActive ? fontSize * scale : fontSize;
+    const inactiveStrokeColor = strokeWidth > 0 ? hexToRgba(strokeColorBase, lineOpacity) : null;
+    const activeStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: strokeColorBase } : null;
+    const inactiveStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: inactiveStrokeColor } : null;
 
     subLines.forEach((subText, subIdx) => {
-      const subLineY = yPos + (subIdx - (subLines.length - 1) / 2) * subLineSpacing;
+      const rawSubY = yPos + (subIdx - (subLines.length - 1) / 2) * subLineSpacing;
+      const subLineY = isScrolling ? rawSubY : Math.round(rawSubY);
 
-      // Vẽ chữ nền (base):
-      // - Nếu tắt màu chữ gốc (!baseColorEnabled): ẩn các dòng không active và dòng active khi karaoke bật
-      // - Nếu là karaokeMode === 'word': dòng active được Word Mode vẽ trực tiếp (cả từ chưa tới và từ đã tới)
-      //   để tránh vẽ đè hoặc lệch vị trí
-      const skipBase = (!baseColorEnabled && (!isActive || karaokeEnabled)) || (isActive && karaokeEnabled && karaokeMode === 'word');
+      // ── 1. Base (un-sung) text pass ──────────────────────────────────────────
+      // NEVER applies glow when karaoke is enabled — prevents premature glow bleed!
+      const skipBase =
+        (!baseColorEnabled && (!isActive || karaokeEnabled)) ||
+        (isActive && karaokeEnabled && karaokeMode === 'word');
+
       if (!skipBase) {
-        let baseClr = isActive ? visuals.colorLyricBase : hexToRgba(visuals.colorLyricBase, lineOpacity);
-        if (isActive && !karaokeEnabled) baseClr = visuals.colorLyricActive;
-        // shouldHighlight = isActive && !karaokeEnabled: khi karaoke bật, chữ nền KHÔNG hiện màu rule trước
-        // để karaoke quét qua mới hiển thị màu từng chữ/từ
-        drawHighlightedText(ctx, subText, textX, subLineY, isActive ? fontSize * scale : fontSize, baseClr, rules, isActive && !karaokeEnabled, highlightScale);
+        if (isActive && !karaokeEnabled) {
+          // Non-karaoke active line: glow only once the lyric's timestamp has been reached
+          const shouldGlow = rawGlow > 0 && (hasReachedFirstLyric || lyrics[i].time === null);
+          if (shouldGlow) {
+            ctx.save();
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = scaledGlow;
+            drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, null);
+            ctx.restore();
+          }
+          // Crisp text + optional outline on top of glow (shadowBlur = 0)
+          drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
+        } else {
+          const baseClr = isActive ? visuals.colorLyricBase : hexToRgba(visuals.colorLyricBase, lineOpacity);
+          const strokeOpts = isActive ? activeStrokeOpts : inactiveStrokeOpts;
+          // When karaoke is enabled, base text stays crisp & un-glowed until karaoke sweeps over it
+          drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, baseClr, rules, false, highlightScale, strokeOpts);
+        }
       }
 
+      // ── 2. Karaoke active overlay (ONLY sung portion gets color + glow!) ─────
       if (isActive && karaokeEnabled && lyrics[i].time !== null) {
         const tStart = lyrics[i].time;
         const tEnd = (lyrics[i].endTime !== undefined && lyrics[i].endTime !== null && lyrics[i].endTime > tStart)
@@ -666,35 +718,30 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
 
         const numSubLines = subLines.length;
         const totalDuration = tEnd - tStart;
-        
+
         const requestedDelay = visuals.karaokeDelay !== undefined ? visuals.karaokeDelay : 0.5;
         const maxDelay = Math.max(0, (totalDuration - 0.1) / numSubLines);
         const actualDelay = Math.min(requestedDelay, maxDelay);
-        
+
         const remainingTime = totalDuration - (numSubLines * actualDelay);
         const baseSubDuration = Math.max(0.01, remainingTime / numSubLines);
-        
+
         const actualFillDuration = baseSubDuration / (karaokeSpeedMult || 1);
         const subStart = tStart + subIdx * (actualFillDuration + actualDelay);
-        
+
         let progress = actualFillDuration > 0 ? (curTime - subStart) / actualFillDuration : 0;
         progress = Math.max(0, Math.min(1, progress));
 
         if (karaokeMode === 'word') {
-          // ── Word-by-word reveal: mỗi từ sáng lên theo tiến trình ──────────────
-          // Parse toàn bộ dòng thành segments (xử lý ký tự đặc biệt như [text] hoặc (text))
+          // ── Word-by-word reveal: only lit words glow + crisp 2-pass text ─────
           const segments = parseTextSegments(subText, visuals.colorLyricBase, rules, true);
-
           const baseFont = ctx.font;
           const specialFont = highlightScale !== 1.0
-            ? baseFont.replace(/\d+(?:\.\d+)?px/, `${fontSize * scale * highlightScale}px`)
+            ? baseFont.replace(/\d+(?:\.\d+)?px/, `${activeFontSize * highlightScale}px`)
             : baseFont;
 
-          // Tách tất cả segments thành danh sách token (từ và khoảng trắng)
-          // để đếm và hiển thị màu chính xác cho từng từ kể cả trong ký tự đặc biệt
           const items = [];
           let wordCount = 0;
-
           segments.forEach((seg) => {
             const font = seg.isSpecial ? specialFont : baseFont;
             ctx.font = font;
@@ -702,9 +749,7 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
             tokens.forEach((tok) => {
               const isWhitespace = /^\s+$/.test(tok);
               const wordIdx = isWhitespace ? Math.max(0, wordCount - 1) : wordCount;
-              if (!isWhitespace) {
-                wordCount++;
-              }
+              if (!isWhitespace) wordCount++;
               const width = ctx.measureText(tok).width;
               items.push({
                 text: tok,
@@ -723,56 +768,168 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
             let wx = textX;
             if (visuals.lyricAlign === 'center') wx = textX - totalW / 2;
             else if (visuals.lyricAlign === 'right') wx = textX - totalW;
+            if (!isScrolling) wx = Math.round(wx);
 
-            // Số từ cần sáng lên theo tiến trình karaoke
-            const litCount = wordCount > 0 ? Math.min(wordCount, Math.floor(progress * wordCount + 0.3)) : 0;
+            const litCount = (progress > 0 && wordCount > 0)
+              ? Math.min(wordCount, Math.floor(progress * wordCount + 0.3))
+              : 0;
 
             ctx.save();
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = 'transparent';
             ctx.textAlign = 'left';
 
-            let curX = wx;
-            items.forEach((item) => {
-              const isLit = item.wordIndex < litCount;
-              ctx.font = item.font;
+            // Pass A: Un-sung words (clean, NO glow!)
+            if (baseColorEnabled) {
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              let curX = wx;
+              items.forEach((item) => {
+                if (item.wordIndex >= litCount) {
+                  ctx.font = item.font;
+                  if (strokeWidth > 0) {
+                    ctx.lineWidth = strokeWidth * 2;
+                    ctx.strokeStyle = strokeColorBase;
+                    ctx.strokeText(item.text, curX, subLineY);
+                  }
+                  ctx.fillStyle = visuals.colorLyricBase;
+                  ctx.fillText(item.text, curX, subLineY);
+                }
+                curX += item.width;
+              });
+            }
 
-              if (isLit) {
-                // Đã tới từ này: nếu nằm trong ký tự đặc biệt thì hiện màu rule, ngược lại màu active karaoke
-                ctx.fillStyle = item.isSpecial ? item.specialColor : visuals.colorLyricActive;
-                ctx.fillText(item.text, curX, subLineY);
-              } else if (baseColorEnabled) {
-                // Chưa tới từ này: nếu bật hiển thị màu chữ gốc -> hiện màu chữ gốc
-                ctx.fillStyle = visuals.colorLyricBase;
-                ctx.fillText(item.text, curX, subLineY);
-              }
-              // Nếu !isLit và !baseColorEnabled thì không vẽ gì (từ chưa hát sẽ ẩn)
+            // Pass B: Outer glow ONLY for lit words
+            if (litCount > 0 && rawGlow > 0) {
+              ctx.save();
+              ctx.shadowColor = glowColor;
+              ctx.shadowBlur = scaledGlow;
+              let curX = wx;
+              items.forEach((item) => {
+                if (item.wordIndex < litCount && !item.isWhitespace) {
+                  ctx.font = item.font;
+                  ctx.fillStyle = item.isSpecial ? item.specialColor : visuals.colorLyricActive;
+                  ctx.fillText(item.text, curX, subLineY);
+                }
+                curX += item.width;
+              });
+              ctx.restore();
+            }
 
-              curX += item.width;
-            });
+            // Pass C: Crisp outline + solid fill ON TOP of glow for lit words (razor-sharp!)
+            if (litCount > 0) {
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              let curX = wx;
+              items.forEach((item) => {
+                if (item.wordIndex < litCount) {
+                  ctx.font = item.font;
+                  if (strokeWidth > 0 && !item.isWhitespace) {
+                    ctx.lineWidth = strokeWidth * 2;
+                    ctx.strokeStyle = strokeColorBase;
+                    ctx.strokeText(item.text, curX, subLineY);
+                  }
+                  ctx.fillStyle = item.isSpecial ? item.specialColor : visuals.colorLyricActive;
+                  ctx.fillText(item.text, curX, subLineY);
+                }
+                curX += item.width;
+              });
+            }
 
             ctx.restore();
           }
         } else {
-          // ── Char-by-char (mặc định): clip rectangle trái sang phải ───────────
+          // ── Char-by-char (mặc định): tách lớp offscreen để glow chỉ tỏa ra từ phần ĐÃ HÁT ─
           if (progress > 0) {
-            const activeFontSize = fontSize * scale;
             const textWidth = measureHighlightedTextWidth(ctx, subText, activeFontSize, rules, highlightScale);
-            ctx.save();
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = 'transparent';
-            ctx.beginPath();
             let startX = textX;
             if (visuals.lyricAlign === 'center') startX = textX - textWidth / 2;
             else if (visuals.lyricAlign === 'right') startX = textX - textWidth;
-            // Clip full canvas height (0..h) so tall uppercase Vietnamese double diacritics
-            // (Ỗ, Ẫ, Ắ, Ặ, Ể, Ệ, Ứ, Ự...) and tall/script fonts are never vertically cut off
-            const leftPad = Math.max(20, activeFontSize * 0.4);
-            const rightPad = progress >= 0.999 ? Math.max(24, activeFontSize * 0.5) : 0;
-            ctx.rect(startX - leftPad, 0, textWidth * progress + leftPad + rightPad, h);
-            ctx.clip();
-            drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale);
-            ctx.restore();
+
+            const scaleMax = Math.max(1, highlightScale);
+            const padX = Math.max(24, Math.ceil(activeFontSize * 0.55 * scaleMax));
+            const padTop = Math.max(36, Math.ceil(activeFontSize * 1.9 * scaleMax));
+            const padBottom = Math.max(24, Math.ceil(activeFontSize * 0.9 * scaleMax));
+            const boxW = Math.ceil(textWidth + padX * 2);
+            const boxH = Math.ceil(padTop + padBottom);
+            const physW = Math.max(1, Math.ceil(boxW * renderScale));
+            const physH = Math.max(1, Math.ceil(boxH * renderScale));
+            const layer = getKaraokeLayer(physW, physH);
+
+            if (layer) {
+              const { canvas: kCanvas, ctx: kCtx } = layer;
+              const rawOriginX = startX - padX;
+              const rawOriginY = subLineY - padTop;
+              const originX = isScrolling ? rawOriginX : Math.round(rawOriginX * renderScale) / renderScale;
+              const originY = isScrolling ? rawOriginY : Math.round(rawOriginY * renderScale) / renderScale;
+              const drawW = physW / renderScale;
+              const drawH = physH / renderScale;
+
+              kCtx.save();
+              kCtx.setTransform(1, 0, 0, 1, 0, 0);
+              kCtx.clearRect(0, 0, physW, physH);
+              kCtx.scale(renderScale, renderScale);
+              kCtx.imageSmoothingEnabled = true;
+              kCtx.imageSmoothingQuality = 'high';
+              kCtx.lineJoin = 'round';
+              kCtx.miterLimit = 2;
+              kCtx.font = ctx.font;
+              kCtx.textAlign = ctx.textAlign;
+              kCtx.textBaseline = 'alphabetic';
+
+              // Clip strictly to the sung region (0 -> progress) so un-sung chars NEVER leak glow
+              const revealW = (startX - originX) + textWidth * progress + (progress >= 0.999 ? padX : 0);
+              kCtx.beginPath();
+              kCtx.rect(0, 0, revealW, drawH);
+              kCtx.clip();
+
+              drawHighlightedText(
+                kCtx,
+                subText,
+                textX - originX,
+                subLineY - originY,
+                activeFontSize,
+                visuals.colorLyricActive,
+                rules,
+                true,
+                highlightScale,
+                activeStrokeOpts
+              );
+              kCtx.restore();
+
+              // Pass 1: Soft outer glow cast EXCLUSIVELY by the sung pixels (zero hard cut, zero bleed!)
+              if (rawGlow > 0) {
+                ctx.save();
+                ctx.shadowColor = glowColor;
+                ctx.shadowBlur = scaledGlow;
+                ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+                ctx.restore();
+              }
+
+              // Pass 2: Crisp 1:1 physical-pixel letters stamped cleanly ON TOP of the glow
+              ctx.save();
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+              ctx.restore();
+            } else {
+              // Fallback without offscreen DOM canvas
+              ctx.save();
+              ctx.beginPath();
+              const leftPad = Math.max(20, activeFontSize * 0.4);
+              const rightPad = progress >= 0.999 ? Math.max(24, activeFontSize * 0.5) : 0;
+              ctx.rect(startX - leftPad, 0, textWidth * progress + leftPad + rightPad, h);
+              ctx.clip();
+              if (rawGlow > 0) {
+                ctx.save();
+                ctx.shadowColor = glowColor;
+                ctx.shadowBlur = scaledGlow;
+                drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, null);
+                ctx.restore();
+              }
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              drawHighlightedText(ctx, subText, textX, subLineY, activeFontSize, visuals.colorLyricActive, rules, true, highlightScale, activeStrokeOpts);
+              ctx.restore();
+            }
           }
         }
       }
@@ -782,7 +939,7 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration) {
 }
 
 // ── Watermark ─────────────────────────────────────────────────────────────────
-function drawWatermark(ctx, w, h, visuals, offset) {
+function drawWatermark(ctx, w, h, visuals, offset, renderScale = 1) {
   if (!visuals.watermarkEnabled) return;
   const text = visuals.watermarkText || '@annc19324';
   let wmX = ((visuals.watermarkX || 50) / 100) * w;
@@ -798,10 +955,10 @@ function drawWatermark(ctx, w, h, visuals, offset) {
   ctx.save();
   ctx.translate(wmX, wmY);
   ctx.rotate(((visuals.watermarkRotate || 0) * Math.PI) / 180);
-  ctx.font = `${visuals.watermarkItalic ? 'italic ' : ''}${visuals.watermarkBold ? 'bold ' : ''}${visuals.watermarkFontSize || 18}px Outfit`;
+  ctx.font = `${visuals.watermarkItalic ? 'italic ' : ''}${visuals.watermarkBold ? 'bold ' : ''}${visuals.watermarkFontSize || 18}px "Outfit", sans-serif`;
   ctx.fillStyle = `rgba(${r},${g},${b},${opacity})`;
   ctx.shadowColor = `rgba(0,0,0,${opacity * 0.5})`;
-  ctx.shadowBlur = 4;
+  ctx.shadowBlur = 4 * renderScale;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
 
@@ -850,7 +1007,7 @@ function drawDefaultVinyl(ctx, x, y, size, rotation) {
 
   ctx.rotate(-rotation);
   ctx.fillStyle = '#ffffff';
-  ctx.font = `bold ${r * 0.09}px Outfit`;
+  ctx.font = `bold ${r * 0.09}px "Outfit", sans-serif`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText('LYRICS', 0, -r * 0.07);
@@ -868,7 +1025,6 @@ function drawDefaultVinyl(ctx, x, y, size, rotation) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-// ── Parse text thành segments (dùng chung cho drawHighlightedText và word-by-word) ──────────────
 function parseTextSegments(text, baseColor, rules, shouldHighlight) {
   if (!text) return [];
   if (!rules || !rules.length) return [{ text, color: baseColor, isSpecial: false }];
@@ -926,49 +1082,42 @@ function measureHighlightedTextWidth(ctx, text, fontSize, rules = [], highlightS
   return totalW;
 }
 
-function drawHighlightedText(ctx, text, x, y, fontSize, baseColor, rules = [], shouldHighlight = true, highlightScale = 1.0) {
+function drawHighlightedText(
+  ctx,
+  text,
+  x,
+  y,
+  fontSize,
+  baseColor,
+  rules = [],
+  shouldHighlight = true,
+  highlightScale = 1.0,
+  strokeOpts = null
+) {
   if (!text) return;
-  if (!rules.length) { ctx.fillStyle = baseColor; ctx.fillText(text, x, y); return; }
+  const hasStroke = strokeOpts && strokeOpts.width > 0;
 
-  const segments = [];
-  let cursor = 0;
-  while (cursor < text.length) {
-    let matched = false;
-    for (const rule of rules) {
-      const open = rule.pattern;
-      const close = rule.close || '';
-      if (text.startsWith(open, cursor)) {
-        const endIdx = close ? text.indexOf(close, cursor + open.length) : -1;
-        if (close && endIdx !== -1) {
-          segments.push({ text: text.slice(cursor + open.length, endIdx), color: shouldHighlight ? rule.color : baseColor, isSpecial: true });
-          cursor = endIdx + close.length;
-          matched = true; break;
-        } else if (!close) {
-          let end = cursor + open.length;
-          while (end < text.length && text[end] !== ' ') end++;
-          segments.push({ text: text.slice(cursor + open.length, end), color: shouldHighlight ? rule.color : baseColor, isSpecial: true });
-          cursor = end; matched = true; break;
-        }
-      }
+  if (!rules || !rules.length) {
+    if (hasStroke) {
+      ctx.lineWidth = strokeOpts.width * 2;
+      ctx.strokeStyle = strokeOpts.color;
+      ctx.strokeText(text, x, y);
     }
-    if (!matched) {
-      let nextSpecial = text.length;
-      for (const rule of rules) {
-        const idx = text.indexOf(rule.pattern, cursor);
-        if (idx !== -1 && idx < nextSpecial) nextSpecial = idx;
-      }
-      if (nextSpecial > cursor) { segments.push({ text: text.slice(cursor, nextSpecial), color: baseColor, isSpecial: false }); cursor = nextSpecial; }
-      else { segments.push({ text: text[cursor], color: baseColor, isSpecial: false }); cursor++; }
-    }
+    ctx.fillStyle = baseColor;
+    ctx.fillText(text, x, y);
+    return;
   }
 
+  const segments = parseTextSegments(text, baseColor, rules, shouldHighlight);
   const baseFont = ctx.font;
-  const specialFont = highlightScale !== 1.0 ? baseFont.replace(/\d+(?:\.\d+)?px/, `${fontSize * highlightScale}px`) : baseFont;
+  const specialFont = highlightScale !== 1.0
+    ? baseFont.replace(/\d+(?:\.\d+)?px/, `${fontSize * highlightScale}px`)
+    : baseFont;
 
   let totalW = 0;
-  segments.forEach((s) => { 
+  segments.forEach((s) => {
     ctx.font = s.isSpecial ? specialFont : baseFont;
-    totalW += ctx.measureText(s.text).width; 
+    totalW += ctx.measureText(s.text).width;
   });
 
   const align = ctx.textAlign;
@@ -978,13 +1127,27 @@ function drawHighlightedText(ctx, text, x, y, fontSize, baseColor, rules = [], s
 
   const savedAlign = ctx.textAlign;
   ctx.textAlign = 'left';
+
+  // Stroke pass first across all segments so outlines never cover adjacent glyphs
+  if (hasStroke) {
+    ctx.lineWidth = strokeOpts.width * 2;
+    ctx.strokeStyle = strokeOpts.color;
+    let sx = drawX;
+    segments.forEach((s) => {
+      ctx.font = s.isSpecial ? specialFont : baseFont;
+      ctx.strokeText(s.text, sx, y);
+      sx += ctx.measureText(s.text).width;
+    });
+  }
+
   let cx = drawX;
-  segments.forEach((s) => { 
+  segments.forEach((s) => {
     ctx.font = s.isSpecial ? specialFont : baseFont;
-    ctx.fillStyle = s.color; 
-    ctx.fillText(s.text, cx, y); 
-    cx += ctx.measureText(s.text).width; 
+    ctx.fillStyle = s.color;
+    ctx.fillText(s.text, cx, y);
+    cx += ctx.measureText(s.text).width;
   });
+
   ctx.textAlign = savedAlign;
   ctx.font = baseFont;
 }
@@ -1014,9 +1177,10 @@ function drawRoundRect(ctx, x, y, w, h, r) {
 }
 
 function hexToRgba(hex, alpha) {
-  hex = hex.replace('#', '');
-  const r = parseInt(hex.substring(0, 2), 16);
-  const g = parseInt(hex.substring(2, 4), 16);
-  const b = parseInt(hex.substring(4, 6), 16);
+  if (!hex || typeof hex !== 'string') return `rgba(0,0,0,${alpha})`;
+  const cleaned = hex.replace('#', '');
+  const r = parseInt(cleaned.substring(0, 2), 16) || 0;
+  const g = parseInt(cleaned.substring(2, 4), 16) || 0;
+  const b = parseInt(cleaned.substring(4, 6), 16) || 0;
   return `rgba(${r},${g},${b},${alpha})`;
 }
