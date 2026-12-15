@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { extractBlockWords } from '../lib/lyricsParser';
 
 export const DEFAULT_SETTINGS = {
   songTitle: 'Tên bài hát',
@@ -26,7 +27,8 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
   volume: 80,
   timings: [0, 6.0, 12.0, 18.0, 24.0, 30.0, 36.0, 42.0],
   endTimings: [],
-  syncMode: 'basic', // 'basic' | 'karaoke'
+  wordTimings: [],       // Array<Array<number|null>|null> parallel to lyrics blocks
+  syncMode: 'basic',     // 'basic' | 'karaoke' | 'word'
   karaokeCursorState: 'start', // 'start' | 'end'
   activeRatio: '16:9',
   markKeys: ['Enter', 'Space'],
@@ -54,6 +56,9 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       scaleEnabled: false, scaleMode: 'beat', scaleIntensity: 8, scaleSpeed: 1.0, scaleSensitivity: 1.0,
       karaokeMode: 'char', // 'char' | 'word'
       lyricBaseColorEnabled: true,
+      wordSyncStyle: 'glow-fade', // 'glow-fade' | 'spotlight' | 'karaoke-fill'
+      wordFadeDuration: 0.28,     // seconds for gentle glow-in on slow songs
+      wordPopScale: 1.06,         // gentle lift/scale for the currently singing word
     },
     '9:16': {
       bgBlur: 0, lineSpacing: 1.5, subLineSpacing: 1.2, bgFloatEnabled: false, bgFloatSpeed: 1.0, karaokeEnabled: true, transitionEnabled: true,
@@ -76,6 +81,9 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       scaleEnabled: false, scaleMode: 'beat', scaleIntensity: 8, scaleSpeed: 1.0, scaleSensitivity: 1.0,
       karaokeMode: 'char',
       lyricBaseColorEnabled: true,
+      wordSyncStyle: 'glow-fade',
+      wordFadeDuration: 0.28,
+      wordPopScale: 1.06,
     },
     '1:1': {
       bgBlur: 0, lineSpacing: 1.5, subLineSpacing: 1.2, bgFloatEnabled: false, bgFloatSpeed: 1.0, karaokeEnabled: true, transitionEnabled: true,
@@ -98,6 +106,9 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       scaleEnabled: false, scaleMode: 'beat', scaleIntensity: 8, scaleSpeed: 1.0, scaleSensitivity: 1.0,
       karaokeMode: 'char',
       lyricBaseColorEnabled: true,
+      wordSyncStyle: 'glow-fade',
+      wordFadeDuration: 0.28,
+      wordPopScale: 1.06,
     },
   },
   highlightRules: [{ pattern: '[', close: ']', color: '#f59e0b' }],
@@ -137,7 +148,7 @@ function loadPersistedState() {
 
 const GLOBAL_PERSIST_KEYS = [
   'songTitle', 'songArtist', 'songChannel', 'rawLyrics', 'audioStart', 'audioEnd',
-  'fadeIn', 'fadeOut', 'volume', 'activeRatio', 'previewZoom', 'timings', 'endTimings',
+  'fadeIn', 'fadeOut', 'volume', 'activeRatio', 'previewZoom', 'timings', 'endTimings', 'wordTimings',
   'highlightRules', 'markKeys', 'activeLeftTab', 'activeRightTab',
   'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
   'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
@@ -217,8 +228,9 @@ function persistVisuals(ratio, visuals) {
 const useAppStore = create((set, get) => ({
   // ---- state ----
   ...loadPersistedState(),
-  lyrics: [],            // [{ text, time }]
+  lyrics: [],            // [{ text, time, endTime, wordTimings }]
   syncCursorIndex: 0,
+  syncWordIndex: 0,
   timeFormatMMSS: true,
   isPlaying: false,
   currentTime: 0,
@@ -287,16 +299,22 @@ const useAppStore = create((set, get) => ({
   updateLyrics(lyrics) {
     const timings = lyrics.map((l) => l.time);
     const endTimings = lyrics.map((l) => l.endTime);
-    set({ lyrics, timings, endTimings });
-    persistGlobal({ ...get(), timings, endTimings });
+    const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
+    set({ lyrics, timings, endTimings, wordTimings });
+    persistGlobal({ ...get(), timings, endTimings, wordTimings });
   },
 
-  setSyncCursor(index) {
-    set({ syncCursorIndex: index });
+  setSyncCursor(index, wordIndex = 0) {
+    set({ syncCursorIndex: index, syncWordIndex: wordIndex });
+  },
+
+  setSyncWordIndex(wordIndex) {
+    set({ syncWordIndex: Math.max(0, wordIndex) });
   },
 
   updateTimingAt(index, time, endTime) {
     const lyrics = [...get().lyrics];
+    if (!lyrics[index]) return;
     if (endTime !== undefined) {
       lyrics[index] = { ...lyrics[index], time, endTime };
     } else {
@@ -308,6 +326,87 @@ const useAppStore = create((set, get) => ({
     persistGlobal({ ...get(), timings, endTimings });
   },
 
+  updateWordTimingAt(lineIndex, wordIndex, timeVal) {
+    const st = get();
+    const lyrics = [...st.lyrics];
+    const line = lyrics[lineIndex];
+    if (!line) return;
+
+    const words = extractBlockWords(line.text, st.highlightRules);
+    const nextWt = Array.isArray(line.wordTimings) ? [...line.wordTimings] : new Array(words.length).fill(null);
+    while (nextWt.length < words.length) nextWt.push(null);
+
+    nextWt[wordIndex] = timeVal === null || timeVal === '' || isNaN(timeVal) ? null : timeVal;
+
+    // Keep line start time aligned when editing word 0 if line time was unset/0
+    let nextLineTime = line.time;
+    if (wordIndex === 0 && typeof nextWt[0] === 'number' && (nextLineTime === null || nextLineTime === undefined || (lineIndex > 0 && nextLineTime === 0))) {
+      nextLineTime = nextWt[0];
+    }
+
+    lyrics[lineIndex] = { ...line, time: nextLineTime, wordTimings: nextWt };
+    const timings = lyrics.map((l) => l.time);
+    const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
+    set({ lyrics, timings, wordTimings });
+    persistGlobal({ ...get(), timings, wordTimings });
+  },
+
+  clearWordTimingsAt(lineIndex) {
+    const lyrics = [...get().lyrics];
+    if (!lyrics[lineIndex]) return;
+    lyrics[lineIndex] = { ...lyrics[lineIndex], wordTimings: null };
+    const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
+    set({ lyrics, wordTimings, syncWordIndex: 0 });
+    persistGlobal({ ...get(), wordTimings });
+  },
+
+  autoDistributeWordsAt(lineIndex, audioDuration = 60) {
+    const st = get();
+    const lyrics = [...st.lyrics];
+    const line = lyrics[lineIndex];
+    if (!line) return false;
+    const words = extractBlockWords(line.text, st.highlightRules);
+    if (words.length === 0) return false;
+
+    const tStart = (typeof line.time === 'number' && Number.isFinite(line.time)) ? line.time : 0;
+    let tEnd;
+    if (typeof line.endTime === 'number' && line.endTime > tStart) {
+      tEnd = line.endTime;
+    } else if (lineIndex < lyrics.length - 1 && typeof lyrics[lineIndex + 1].time === 'number' && lyrics[lineIndex + 1].time > tStart) {
+      tEnd = lyrics[lineIndex + 1].time;
+    } else {
+      tEnd = Math.max(tStart + words.length * 0.6, audioDuration);
+    }
+
+    const span = Math.max(0.2, tEnd - tStart);
+    const step = span / words.length;
+    const nextWt = words.map((_, i) => Number((tStart + i * step).toFixed(3)));
+    lyrics[lineIndex] = { ...line, wordTimings: nextWt };
+    const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
+    set({ lyrics, wordTimings });
+    persistGlobal({ ...get(), wordTimings });
+    return true;
+  },
+
+  stepBackWordSync() {
+    const st = get();
+    if (!st.lyrics.length) return null;
+    let lineIdx = Math.max(0, Math.min(st.syncCursorIndex, st.lyrics.length - 1));
+    let wordIdx = st.syncWordIndex || 0;
+
+    if (wordIdx > 0) {
+      wordIdx -= 1;
+    } else if (lineIdx > 0) {
+      lineIdx -= 1;
+      const prevWords = extractBlockWords(st.lyrics[lineIdx].text, st.highlightRules);
+      wordIdx = Math.max(0, prevWords.length - 1);
+    }
+
+    set({ syncCursorIndex: lineIdx, syncWordIndex: wordIdx });
+    const targetWords = extractBlockWords(st.lyrics[lineIdx]?.text, st.highlightRules);
+    return { lineIdx, wordIdx, wordText: targetWords[wordIdx]?.text || '' };
+  },
+
   // Single atomic update when pressing Enter / clicking "Đánh Dấu" (1 render, 0 sync disk I/O)
   markTimingAt(cur) {
     const st = get();
@@ -315,11 +414,46 @@ const useAppStore = create((set, get) => ({
     const idx = Math.max(0, Math.min(st.syncCursorIndex, st.lyrics.length - 1));
     const updated = [...st.lyrics];
     let nextCursor = idx;
+    let nextWordIdx = st.syncWordIndex || 0;
     let nextKaraokeState = st.karaokeCursorState;
     let toastMsg;
     let toastMs = 1000;
 
-    if (st.syncMode === 'karaoke') {
+    if (st.syncMode === 'word') {
+      const line = updated[idx];
+      const words = extractBlockWords(line.text, st.highlightRules);
+      if (words.length === 0) {
+        if (idx < updated.length - 1) { nextCursor = idx + 1; nextWordIdx = 0; }
+        set({ syncCursorIndex: nextCursor, syncWordIndex: nextWordIdx });
+        return null;
+      }
+
+      const wIdx = Math.max(0, Math.min(nextWordIdx, words.length - 1));
+      const nextWt = Array.isArray(line.wordTimings) ? [...line.wordTimings] : new Array(words.length).fill(null);
+      while (nextWt.length < words.length) nextWt.push(null);
+      nextWt[wIdx] = cur;
+
+      // Auto-sync line start time on word 0 (or if line time hasn't been marked yet)
+      let nextLineTime = line.time;
+      if (wIdx === 0 || nextLineTime === null || nextLineTime === undefined || (idx > 0 && nextLineTime === 0)) {
+        nextLineTime = wIdx === 0 ? cur : (typeof nextWt[0] === 'number' ? nextWt[0] : cur);
+      }
+
+      updated[idx] = { ...line, time: nextLineTime, wordTimings: nextWt };
+      const markedWord = words[wIdx]?.text || `#${wIdx + 1}`;
+
+      if (wIdx < words.length - 1) {
+        nextWordIdx = wIdx + 1;
+      } else if (idx < updated.length - 1) {
+        nextCursor = idx + 1;
+        nextWordIdx = 0;
+      } else {
+        nextWordIdx = wIdx;
+      }
+
+      toastMsg = `✨ "${markedWord}" (${wIdx + 1}/${words.length}) tại ${cur.toFixed(2)}s`;
+      toastMs = 900;
+    } else if (st.syncMode === 'karaoke') {
       if (st.karaokeCursorState === 'start') {
         updated[idx] = { ...updated[idx], time: cur, endTime: null };
         nextKaraokeState = 'end';
@@ -339,14 +473,17 @@ const useAppStore = create((set, get) => ({
 
     const timings = updated.map((l) => l.time);
     const endTimings = updated.map((l) => l.endTime);
+    const wordTimings = updated.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
     set({
       lyrics: updated,
       timings,
       endTimings,
+      wordTimings,
       syncCursorIndex: nextCursor,
+      syncWordIndex: nextWordIdx,
       karaokeCursorState: nextKaraokeState,
     });
-    persistGlobal({ ...get(), timings, endTimings, karaokeCursorState: nextKaraokeState });
+    persistGlobal({ ...get(), timings, endTimings, wordTimings, karaokeCursorState: nextKaraokeState });
     return { message: toastMsg, duration: toastMs };
   },
 
@@ -366,7 +503,7 @@ const useAppStore = create((set, get) => ({
     if (globalPersistTimer) { clearTimeout(globalPersistTimer); globalPersistTimer = null; }
     if (visualsPersistTimer) { clearTimeout(visualsPersistTimer); visualsPersistTimer = null; }
     localStorage.clear();
-    set({ ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), lyrics: [], syncCursorIndex: 0 });
+    set({ ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), lyrics: [], syncCursorIndex: 0, syncWordIndex: 0 });
   },
 
   getActiveVisuals() {

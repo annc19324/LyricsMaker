@@ -1,33 +1,136 @@
 /**
  * components/RightSidebar/TabTimingEditor.jsx
- * Timing list editor with memoized rows, zero input remounting, and crisp scrolling.
+ * Timing list editor with Basic, Start-End Karaoke, and Word-Sync ("Nhịp Từng Từ") modes.
+ * Memoized rows + in-place input updates keep scrolling and rapid tapping butter-smooth.
  */
-import { memo, useEffect, useRef, useCallback } from 'react';
+import { memo, useEffect, useRef, useCallback, useMemo } from 'react';
 import useAppStore from '../../store/useAppStore';
-import { formatTime } from '../../lib/lyricsParser';
+import { formatTime, extractBlockWords } from '../../lib/lyricsParser';
 import { resetScrollY } from '../../lib/canvasRenderer';
+import { showToast } from '../ui/Toast';
 
 function formatInputValue(val, allowEmpty = false) {
   if (val === null || val === undefined) return allowEmpty ? '' : '0';
-  return val === 0 ? '0' : val.toFixed(5);
+  return val === 0 ? '0' : val.toFixed(3);
 }
+
+function countTimedWords(wordTimings) {
+  if (!Array.isArray(wordTimings)) return 0;
+  let count = 0;
+  for (let i = 0; i < wordTimings.length; i++) {
+    if (typeof wordTimings[i] === 'number' && Number.isFinite(wordTimings[i]) && wordTimings[i] >= 0) {
+      count++;
+    }
+  }
+  return count;
+}
+
+const WordChipsEditor = memo(function WordChipsEditor({
+  lineIdx,
+  text,
+  wordTimings,
+  syncWordIndex,
+  highlightRules,
+  onSelectWord,
+  onCommitWordTime,
+  onStampCurrentWord,
+}) {
+  const words = useMemo(() => extractBlockWords(text, highlightRules), [text, highlightRules]);
+  const safeWordIdx = words.length > 0 ? Math.max(0, Math.min(syncWordIndex, words.length - 1)) : 0;
+  const activeWord = words[safeWordIdx];
+  const activeWordTime = Array.isArray(wordTimings) ? wordTimings[safeWordIdx] : null;
+  const wordTimeInputRef = useRef(null);
+
+  useEffect(() => {
+    const el = wordTimeInputRef.current;
+    if (el && document.activeElement !== el) {
+      el.value = typeof activeWordTime === 'number' && Number.isFinite(activeWordTime)
+        ? activeWordTime.toFixed(3)
+        : '';
+    }
+  }, [activeWordTime, safeWordIdx]);
+
+  if (words.length === 0) return null;
+
+  return (
+    <div className="word-chips-panel">
+      <div className="word-chips-grid">
+        {words.map((w) => {
+          const wt = Array.isArray(wordTimings) ? wordTimings[w.wordIndex] : null;
+          const isTimed = typeof wt === 'number' && Number.isFinite(wt) && wt >= 0;
+          const isArmed = w.wordIndex === safeWordIdx;
+          return (
+            <button
+              key={w.wordIndex}
+              type="button"
+              className={`word-chip${isTimed ? ' timed' : ''}${isArmed ? ' armed' : ''}`}
+              title={isTimed ? `Từ "${w.text}" — ${wt.toFixed(2)}s (Click để chọn & tua tới)` : `Chọn từ "${w.text}" để chấm nhịp`}
+              onClick={() => onSelectWord(lineIdx, w.wordIndex, isTimed ? wt : null)}
+            >
+              <span className="word-chip-label">{w.text}</span>
+              <span className="word-chip-time">{isTimed ? `${wt.toFixed(2)}s` : '--'}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {activeWord && (
+        <div className="word-fine-tune-row">
+          <span className="word-fine-label" title={activeWord.text}>
+            Từ &ldquo;{activeWord.text}&rdquo;:
+          </span>
+          <input
+            ref={wordTimeInputRef}
+            type="text"
+            className="word-time-input"
+            placeholder="giây..."
+            defaultValue={typeof activeWordTime === 'number' ? activeWordTime.toFixed(3) : ''}
+            onBlur={(e) => onCommitWordTime(lineIdx, safeWordIdx, e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            title="Đặt thời gian hiện tại của nhạc cho từ này"
+            onClick={() => onStampCurrentWord(lineIdx, safeWordIdx)}
+          >
+            <i className="fa-solid fa-stopwatch"></i> Gán
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-small"
+            title="Xóa mốc thời gian của từ này"
+            onClick={() => onCommitWordTime(lineIdx, safeWordIdx, '')}
+          >
+            ×
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
 
 const TimingRow = memo(function TimingRow({
   idx,
   text,
   time,
   endTime,
+  wordTimings,
   isActive,
   syncMode,
+  syncWordIndex,
   karaokeCursorState,
   timeFormatMMSS,
+  highlightRules,
   onRowClick,
   onTimeCommit,
+  onSelectWord,
+  onCommitWordTime,
+  onStampCurrentWord,
 }) {
   const startInputRef = useRef(null);
   const endInputRef = useRef(null);
 
-  // Sync input values in-place when timing changes externally (no DOM unmount/remount!)
   useEffect(() => {
     const el = startInputRef.current;
     if (el && document.activeElement !== el) {
@@ -42,52 +145,84 @@ const TimingRow = memo(function TimingRow({
     }
   }, [endTime]);
 
+  const timedWordCount = countTimedWords(wordTimings);
+  const totalWordCount = useMemo(
+    () => (timedWordCount > 0 || (syncMode === 'word' && isActive) ? extractBlockWords(text, highlightRules).length : 0),
+    [text, highlightRules, timedWordCount, syncMode, isActive]
+  );
+
   return (
     <div
-      className={`timing-row-new${isActive ? ' active' : ''}`}
+      className={`timing-row-new${isActive ? ' active' : ''}${isActive && syncMode === 'word' ? ' word-expanded' : ''}`}
       data-index={idx}
     >
-      <span className="timing-row-index">
-        {idx + 1}
-        {syncMode === 'karaoke' && isActive && (
-          <span style={{ display: 'block', fontSize: '9px', color: 'var(--color-primary)', marginTop: '2px' }}>
-            {karaokeCursorState === 'start' ? 'BẮT ĐẦU' : 'KẾT THÚC'}
-          </span>
-        )}
-      </span>
-      <span
-        className="timing-row-text"
-        title="Click để chọn làm câu hát hiện tại"
-        onClick={() => onRowClick(idx, time)}
-      >
-        {text}
-      </span>
+      <div className="timing-row-main">
+        <span className="timing-row-index">
+          {idx + 1}
+          {syncMode === 'karaoke' && isActive && (
+            <span style={{ display: 'block', fontSize: '9px', color: 'var(--color-primary)', marginTop: '2px' }}>
+              {karaokeCursorState === 'start' ? 'BẮT ĐẦU' : 'KẾT THÚC'}
+            </span>
+          )}
+          {syncMode === 'word' && isActive && (
+            <span style={{ display: 'block', fontSize: '9px', color: 'var(--color-accent)', marginTop: '2px' }}>
+              TỪ
+            </span>
+          )}
+        </span>
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
-        <input
-          ref={startInputRef}
-          type="text"
-          className="timing-row-input"
-          title={timeFormatMMSS && time ? `Bắt đầu: ${formatTime(time)}` : 'Thời gian bắt đầu (giây)'}
-          placeholder="Bắt đầu"
-          defaultValue={formatInputValue(time, false)}
-          onBlur={(e) => onTimeCommit(idx, e.target.value, false)}
-          onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
-        />
+        <div
+          className="timing-row-text-wrap"
+          title="Click để chọn làm câu hát hiện tại"
+          onClick={() => onRowClick(idx, time)}
+        >
+          <span className="timing-row-text">{text}</span>
+          {timedWordCount > 0 && (
+            <span className="word-sync-badge">
+              <i className="fa-solid fa-sparkles"></i> {timedWordCount}/{totalWordCount} từ
+            </span>
+          )}
+        </div>
 
-        {syncMode === 'karaoke' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           <input
-            ref={endInputRef}
+            ref={startInputRef}
             type="text"
             className="timing-row-input"
-            title={timeFormatMMSS && endTime ? `Kết thúc: ${formatTime(endTime)}` : 'Thời gian kết thúc (giây)'}
-            placeholder="Kết thúc"
-            defaultValue={formatInputValue(endTime, true)}
-            onBlur={(e) => onTimeCommit(idx, e.target.value, true)}
+            title={timeFormatMMSS && time ? `Bắt đầu: ${formatTime(time)}` : 'Thời gian bắt đầu (giây)'}
+            placeholder="Bắt đầu"
+            defaultValue={formatInputValue(time, false)}
+            onBlur={(e) => onTimeCommit(idx, e.target.value, false)}
             onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
           />
-        )}
+
+          {syncMode === 'karaoke' && (
+            <input
+              ref={endInputRef}
+              type="text"
+              className="timing-row-input"
+              title={timeFormatMMSS && endTime ? `Kết thúc: ${formatTime(endTime)}` : 'Thời gian kết thúc (giây)'}
+              placeholder="Kết thúc"
+              defaultValue={formatInputValue(endTime, true)}
+              onBlur={(e) => onTimeCommit(idx, e.target.value, true)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
+            />
+          )}
+        </div>
       </div>
+
+      {isActive && syncMode === 'word' && (
+        <WordChipsEditor
+          lineIdx={idx}
+          text={text}
+          wordTimings={wordTimings}
+          syncWordIndex={syncWordIndex}
+          highlightRules={highlightRules}
+          onSelectWord={onSelectWord}
+          onCommitWordTime={onCommitWordTime}
+          onStampCurrentWord={onStampCurrentWord}
+        />
+      )}
     </div>
   );
 });
@@ -95,17 +230,24 @@ const TimingRow = memo(function TimingRow({
 export default function TabTimingEditor({ audioRef, initAudioContext }) {
   const lyrics = useAppStore((s) => s.lyrics);
   const syncCursorIndex = useAppStore((s) => s.syncCursorIndex);
+  const syncWordIndex = useAppStore((s) => s.syncWordIndex);
   const markKeys = useAppStore((s) => s.markKeys);
   const timeFormatMMSS = useAppStore((s) => s.timeFormatMMSS);
+  const highlightRules = useAppStore((s) => s.highlightRules);
   const setSyncCursor = useAppStore((s) => s.setSyncCursor);
+  const setSyncWordIndex = useAppStore((s) => s.setSyncWordIndex);
   const updateTimingAt = useAppStore((s) => s.updateTimingAt);
+  const updateWordTimingAt = useAppStore((s) => s.updateWordTimingAt);
+  const clearWordTimingsAt = useAppStore((s) => s.clearWordTimingsAt);
+  const autoDistributeWordsAt = useAppStore((s) => s.autoDistributeWordsAt);
+  const stepBackWordSync = useAppStore((s) => s.stepBackWordSync);
   const setMarkKeys = useAppStore((s) => s.setMarkKeys);
   const updateLyrics = useAppStore((s) => s.updateLyrics);
   const syncMode = useAppStore((s) => s.syncMode);
   const karaokeCursorState = useAppStore((s) => s.karaokeCursorState);
   const set = useAppStore((s) => s.set);
 
-  // Only scroll active row into view when it is genuinely outside the container viewport (instant, never fights mouse wheel)
+  // Scroll active row into view only when genuinely outside container viewport
   const listRef = useRef(null);
   useEffect(() => {
     const container = listRef.current;
@@ -123,15 +265,22 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
     }
   }, [syncCursorIndex]);
 
+  const activeLine = lyrics[syncCursorIndex];
+  const activeLineWords = useMemo(
+    () => (syncMode === 'word' && activeLine ? extractBlockWords(activeLine.text, highlightRules) : []),
+    [syncMode, activeLine, highlightRules]
+  );
+  const armedWord = activeLineWords[Math.min(syncWordIndex, Math.max(0, activeLineWords.length - 1))];
+
   const handleSort = () => {
     const sorted = [...lyrics].sort((a, b) => (a.time ?? 0) - (b.time ?? 0));
     updateLyrics(sorted);
   };
 
   const handleClearTimings = () => {
-    const cleared = lyrics.map((l) => ({ ...l, time: 0, endTime: null }));
+    const cleared = lyrics.map((l) => ({ ...l, time: 0, endTime: null, wordTimings: null }));
     updateLyrics(cleared);
-    setSyncCursor(0);
+    setSyncCursor(0, 0);
     set({ karaokeCursorState: 'start' });
 
     if (audioRef && audioRef.current) {
@@ -162,13 +311,69 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
   }, [updateTimingAt]);
 
   const handleRowClick = useCallback((idx, time) => {
-    setSyncCursor(idx);
+    setSyncCursor(idx, 0);
     if (time !== null && time > 0) {
       initAudioContext();
       if (audioRef.current) audioRef.current.currentTime = time;
       resetScrollY();
     }
   }, [setSyncCursor, initAudioContext, audioRef]);
+
+  const handleSelectWord = useCallback((lineIdx, wordIdx, wordTime) => {
+    setSyncCursor(lineIdx, wordIdx);
+    if (typeof wordTime === 'number' && Number.isFinite(wordTime) && wordTime >= 0) {
+      initAudioContext();
+      if (audioRef.current) {
+        const offset = (useAppStore.getState().previewOffset || 0) / 1000;
+        audioRef.current.currentTime = Math.max(0, wordTime - offset);
+      }
+    }
+  }, [setSyncCursor, initAudioContext, audioRef]);
+
+  const handleCommitWordTime = useCallback((lineIdx, wordIdx, raw) => {
+    const trimmed = String(raw || '').trim().replace(',', '.');
+    if (trimmed === '') {
+      updateWordTimingAt(lineIdx, wordIdx, null);
+      return;
+    }
+    const parsed = parseFloat(trimmed);
+    if (!isNaN(parsed) && parsed >= 0) {
+      updateWordTimingAt(lineIdx, wordIdx, parsed);
+    }
+  }, [updateWordTimingAt]);
+
+  const handleStampCurrentWord = useCallback((lineIdx, wordIdx) => {
+    initAudioContext();
+    const audio = audioRef.current;
+    if (!audio) return;
+    const offset = (useAppStore.getState().previewOffset || 0) / 1000;
+    const cur = Math.max(0, audio.currentTime + offset);
+    updateWordTimingAt(lineIdx, wordIdx, cur);
+    const words = extractBlockWords(useAppStore.getState().lyrics[lineIdx]?.text, useAppStore.getState().highlightRules);
+    if (wordIdx < words.length - 1) {
+      setSyncWordIndex(wordIdx + 1);
+    }
+    showToast(`✨ Gán "${words[wordIdx]?.text || ''}" = ${cur.toFixed(2)}s`, 'success', 900);
+  }, [initAudioContext, audioRef, updateWordTimingAt, setSyncWordIndex]);
+
+  const handleStepBackWord = () => {
+    const prev = stepBackWordSync();
+    if (prev?.wordText) {
+      showToast(`↩ Lùi về từ "${prev.wordText}" (câu ${prev.lineIdx + 1})`, 'info', 900);
+    }
+  };
+
+  const handleAutoDistribute = () => {
+    const ok = autoDistributeWordsAt(syncCursorIndex, audioRef.current?.duration || 60);
+    if (ok) {
+      showToast(`⚡ Đã chia đều nhịp từ cho câu ${syncCursorIndex + 1} — click từng từ để tinh chỉnh!`, 'success', 2000);
+    }
+  };
+
+  const handleClearLineWords = () => {
+    clearWordTimingsAt(syncCursorIndex);
+    showToast(`Đã xóa nhịp từng từ của câu ${syncCursorIndex + 1}.`, 'info', 1400);
+  };
 
   const addHotkey = () => {
     const key = prompt('Nhập phím (vd: Enter, Space, KeyA, Digit1, ...)');
@@ -206,16 +411,68 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
           <button id="btn-clear-timings" className="btn btn-secondary" onClick={handleClearTimings}>Xóa tất cả</button>
         </div>
 
-        <div className="timing-actions-row mt-2">
+        {/* 3-Mode Sync Selector: Cơ bản | Đầu-Cuối | Nhịp Từng Từ */}
+        <div className="media-type-selector mt-2" id="sync-mode-selector">
           <button
-            className={`btn btn-secondary ${syncMode === 'karaoke' ? 'active-mode' : ''}`}
-            onClick={() => set({ syncMode: syncMode === 'karaoke' ? 'basic' : 'karaoke', karaokeCursorState: 'start' })}
-            style={{ width: '100%', background: syncMode === 'karaoke' ? 'var(--color-primary)' : '', color: syncMode === 'karaoke' ? '#fff' : '' }}
+            type="button"
+            className={`toggle-media-type${syncMode === 'basic' ? ' active' : ''}`}
+            title="Chấm 1 mốc đầu câu"
+            onClick={() => set({ syncMode: 'basic', karaokeCursorState: 'start' })}
           >
-            <i className={`fa-solid ${syncMode === 'karaoke' ? 'fa-microphone-lines' : 'fa-list-ul'}`}></i>
-            {syncMode === 'karaoke' ? ' Chế độ Karaoke (Đầu - Cuối)' : ' Chế độ Cơ bản (1 lần bấm)'}
+            Cơ bản
+          </button>
+          <button
+            type="button"
+            className={`toggle-media-type${syncMode === 'karaoke' ? ' active' : ''}`}
+            title="Chấm 2 mốc đầu & cuối câu"
+            onClick={() => set({ syncMode: 'karaoke', karaokeCursorState: 'start' })}
+          >
+            Đầu - Cuối
+          </button>
+          <button
+            type="button"
+            id="btn-mode-word-sync"
+            className={`toggle-media-type${syncMode === 'word' ? ' active' : ''}`}
+            title="Nhịp Từng Từ — đặt mốc thời gian riêng cho từng từ (phù hợp nhạc chậm / ballad)"
+            onClick={() => {
+              set({ syncMode: 'word', karaokeCursorState: 'start' });
+              setSyncWordIndex(0);
+            }}
+          >
+            ✨ Nhịp Từng Từ
           </button>
         </div>
+
+        {/* Word-Sync Studio Helper Bar */}
+        {syncMode === 'word' && (
+          <div className="word-sync-bar" id="word-sync-bar">
+            <div className="word-sync-armed-info">
+              <span>
+                Đang chờ từ:{' '}
+                <strong style={{ color: '#fff' }}>
+                  {armedWord ? `"${armedWord.text}"` : '—'}
+                </strong>
+              </span>
+              <span className="word-sync-counter">
+                {activeLineWords.length > 0 ? `${Math.min(syncWordIndex + 1, activeLineWords.length)}/${activeLineWords.length}` : '0/0'} • Câu {syncCursorIndex + 1}
+              </span>
+            </div>
+            <small className="word-sync-hint">
+              Bấm <strong>Enter / Space</strong> mỗi khi hát tới từng từ • <strong>Backspace</strong> để lùi 1 từ.
+            </small>
+            <div className="word-sync-actions">
+              <button type="button" id="btn-word-step-back" className="btn btn-secondary btn-small" onClick={handleStepBackWord}>
+                <i className="fa-solid fa-rotate-left"></i> Lùi 1 từ
+              </button>
+              <button type="button" id="btn-word-auto-split" className="btn btn-secondary btn-small" onClick={handleAutoDistribute}>
+                <i className="fa-solid fa-bolt"></i> Chia đều
+              </button>
+              <button type="button" id="btn-word-clear-line" className="btn btn-secondary btn-small" onClick={handleClearLineWords}>
+                <i className="fa-solid fa-eraser"></i> Xóa từ
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Hotkey config */}
         <div className="form-group hotkey-config-group mt-3">
@@ -242,12 +499,18 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
               text={line.text}
               time={line.time}
               endTime={line.endTime}
+              wordTimings={line.wordTimings}
               isActive={idx === syncCursorIndex}
               syncMode={syncMode}
+              syncWordIndex={idx === syncCursorIndex ? syncWordIndex : 0}
               karaokeCursorState={idx === syncCursorIndex ? karaokeCursorState : 'start'}
               timeFormatMMSS={timeFormatMMSS}
+              highlightRules={highlightRules}
               onRowClick={handleRowClick}
               onTimeCommit={handleTimeCommit}
+              onSelectWord={handleSelectWord}
+              onCommitWordTime={handleCommitWordTime}
+              onStampCurrentWord={handleStampCurrentWord}
             />
           ))}
         </div>

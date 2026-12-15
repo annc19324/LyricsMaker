@@ -76,6 +76,7 @@ export default function App() {
   const updateLyrics = useAppStore((s) => s.updateLyrics);
   const setSyncCursor = useAppStore((s) => s.setSyncCursor);
   const markTimingAt = useAppStore((s) => s.markTimingAt);
+  const stepBackWordSync = useAppStore((s) => s.stepBackWordSync);
 
   // ── Hooks ──────────────────────────────────────────────────────────────────
   const {
@@ -98,7 +99,7 @@ export default function App() {
   useEffect(() => {
     const st = useAppStore.getState();
     if (st.rawLyrics && st.lyrics.length === 0) {
-      const lyr = buildLyricsFromRaw(st.rawLyrics, st.timings, []);
+      const lyr = buildLyricsFromRaw(st.rawLyrics, st.timings, st.endTimings, [], st.wordTimings);
       updateLyrics(lyr);
       setSyncCursor(findFirstUnsyncedIndex(lyr));
     }
@@ -347,6 +348,16 @@ export default function App() {
         return;
       }
 
+      // Backspace in Word-Sync mode steps back 1 word for quick re-tapping
+      if (key === 'Backspace' && st.syncMode === 'word') {
+        e.preventDefault();
+        const prev = stepBackWordSync();
+        if (prev?.wordText) {
+          showToast(`↩ Lùi về từ "${prev.wordText}" (câu ${prev.lineIdx + 1})`, 'info', 900);
+        }
+        return;
+      }
+
       // Space fallback for play/pause when not a mark key
       if (e.key === ' ' && !st.markKeys.includes('Space')) {
         e.preventDefault();
@@ -376,7 +387,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [markCurrentTiming, initAudioContext, audioRef]);
+  }, [markCurrentTiming, stepBackWordSync, initAudioContext, audioRef]);
 
   // ── Reset ─────────────────────────────────────────────────────────────────
   const handleReset = () => {

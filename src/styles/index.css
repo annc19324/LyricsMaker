@@ -986,14 +986,179 @@ input[type="range"]::-webkit-slider-thumb:hover {
 
 .timing-row-new {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
+  flex-direction: column;
   padding: 10px 8px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.05);
   border-left: 3px solid transparent;
   transition: background-color 0.12s ease, border-color 0.12s ease;
   border-radius: 6px;
   contain: layout style;
+}
+
+.timing-row-main {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  gap: 6px;
+}
+
+.timing-row-text-wrap {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.word-sync-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: #34d399;
+  font-weight: 600;
+}
+
+.word-sync-bar {
+  margin-top: 8px;
+  padding: 10px;
+  border-radius: 8px;
+  background: rgba(99, 102, 241, 0.09);
+  border: 1px solid rgba(99, 102, 241, 0.3);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.word-sync-armed-info {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.word-sync-counter {
+  font-family: monospace;
+  font-size: 11px;
+  color: var(--color-accent);
+  font-weight: 600;
+}
+
+.word-sync-hint {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  line-height: 1.35;
+}
+
+.word-sync-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.word-sync-actions .btn {
+  flex: 1;
+  font-size: 11px;
+  padding: 5px 6px;
+  justify-content: center;
+}
+
+.word-chips-panel {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.word-chips-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.word-chip {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(15, 15, 24, 0.8);
+  color: var(--color-text);
+  cursor: pointer;
+  font-family: var(--font-ui);
+  line-height: 1.2;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+
+.word-chip:hover {
+  border-color: rgba(255, 255, 255, 0.35);
+}
+
+.word-chip.timed {
+  border-color: rgba(16, 185, 129, 0.45);
+  background: rgba(16, 185, 129, 0.12);
+}
+
+.word-chip.armed {
+  border-color: var(--color-accent);
+  background: rgba(255, 46, 147, 0.2);
+  box-shadow: 0 0 0 1px rgba(255, 46, 147, 0.45);
+}
+
+.word-chip-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.word-chip-time {
+  font-size: 10px;
+  font-family: monospace;
+  color: var(--color-text-muted);
+}
+
+.word-chip.timed .word-chip-time {
+  color: #34d399;
+}
+
+.word-chip.armed .word-chip-time {
+  color: #fda4af;
+}
+
+.word-fine-tune-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.word-fine-label {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 90px;
+}
+
+.word-time-input {
+  width: 78px;
+  background-color: rgba(10, 10, 14, 0.8);
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  padding: 4px 6px;
+  color: #fff;
+  font-family: monospace;
+  font-size: 11px;
+}
+
+.word-time-input:focus {
+  outline: none;
+  border-color: var(--color-primary);
 }
 
 .timing-row-new:hover {

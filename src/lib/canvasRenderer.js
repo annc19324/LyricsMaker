@@ -3,6 +3,7 @@
  * Pure canvas drawing functions. No React, no store — receives all data as arguments.
  */
 import { getAnimatedFrameAtTime } from './animatedImage.js';
+import { parseTextSegments, hasValidWordTimings } from './lyricsParser.js';
 
 function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true, bgRemove = null) {
   if (mediaType === 'image') {
@@ -714,6 +715,41 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, r
     const activeStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: strokeColorBase } : null;
     const inactiveStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: inactiveStrokeColor } : null;
 
+    // ── Word-Sync (Nhịp Từng Từ) path when this active block has per-word timestamps ──
+    const useWordSync = isActive && karaokeEnabled && hasValidWordTimings(lyrics[i]);
+    if (useWordSync) {
+      const lineEnd = (lyrics[i].endTime !== undefined && lyrics[i].endTime !== null && lyrics[i].endTime > (lyrics[i].time || 0))
+        ? lyrics[i].endTime
+        : ((i < lyrics.length - 1 && lyrics[i + 1].time !== null)
+          ? lyrics[i + 1].time
+          : audioDuration);
+
+      drawWordSyncedBlock({
+        ctx,
+        subLines,
+        yPos,
+        subLineSpacing,
+        isScrolling,
+        textX,
+        activeFontSize,
+        visuals,
+        rules,
+        highlightScale,
+        baseColorEnabled,
+        strokeWidth,
+        strokeColorBase,
+        rawGlow,
+        scaledGlow,
+        glowColor,
+        renderScale,
+        curTime,
+        wordTimings: lyrics[i].wordTimings,
+        lineEnd,
+      });
+      ctx.restore();
+      continue;
+    }
+
     subLines.forEach((subText, subIdx) => {
       const rawSubY = yPos + (subIdx - (subLines.length - 1) / 2) * subLineSpacing;
       const subLineY = isScrolling ? rawSubY : Math.round(rawSubY);
@@ -996,6 +1032,318 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, r
   }
 }
 
+// ── Word-Sync (Nhịp Từng Từ) Renderer for Slow Songs / Ballads ───────────────
+function smoothstep01(x) {
+  if (x <= 0) return 0;
+  if (x >= 1) return 1;
+  return x * x * (3 - 2 * x);
+}
+
+/**
+ * Resolves exact start & end timestamps for every word in a block,
+ * interpolating any untimed gaps between two timed words cleanly.
+ */
+export function resolveWordIntervals(rawTimings, totalWords, lineEnd) {
+  const starts = new Array(totalWords).fill(Infinity);
+  const ends = new Array(totalWords).fill(Infinity);
+  if (!totalWords || !Array.isArray(rawTimings)) return { starts, ends };
+
+  // Copy explicit numeric timestamps
+  for (let i = 0; i < totalWords; i++) {
+    const val = rawTimings[i];
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      starts[i] = val;
+    }
+  }
+
+  // Linearly interpolate untimed gaps bounded by timed words on both sides
+  let prevIdx = -1;
+  for (let i = 0; i < totalWords; i++) {
+    if (Number.isFinite(starts[i])) {
+      if (prevIdx !== -1 && i - prevIdx > 1) {
+        const span = starts[i] - starts[prevIdx];
+        const steps = i - prevIdx;
+        for (let k = prevIdx + 1; k < i; k++) {
+          starts[k] = starts[prevIdx] + (span * (k - prevIdx)) / steps;
+        }
+      }
+      prevIdx = i;
+    }
+  }
+
+  // Compute end time of each timed word
+  for (let i = 0; i < totalWords; i++) {
+    if (!Number.isFinite(starts[i])) continue;
+    let nextStart = Infinity;
+    for (let j = i + 1; j < totalWords; j++) {
+      if (Number.isFinite(starts[j])) {
+        nextStart = starts[j];
+        break;
+      }
+    }
+    if (Number.isFinite(nextStart) && nextStart > starts[i]) {
+      ends[i] = nextStart;
+    } else if (typeof lineEnd === 'number' && Number.isFinite(lineEnd) && lineEnd > starts[i]) {
+      ends[i] = Math.min(lineEnd, starts[i] + 3.0);
+    } else {
+      ends[i] = starts[i] + 0.8;
+    }
+  }
+
+  return { starts, ends };
+}
+
+function drawWordSyncedBlock({
+  ctx,
+  subLines,
+  yPos,
+  subLineSpacing,
+  isScrolling,
+  textX,
+  activeFontSize,
+  visuals,
+  rules,
+  highlightScale,
+  baseColorEnabled,
+  strokeWidth,
+  strokeColorBase,
+  rawGlow,
+  scaledGlow,
+  glowColor,
+  renderScale,
+  curTime,
+  wordTimings,
+  lineEnd,
+}) {
+  const baseFont = ctx.font;
+  const specialFont = highlightScale !== 1.0
+    ? baseFont.replace(/\d+(?:\.\d+)?px/, `${activeFontSize * highlightScale}px`)
+    : baseFont;
+
+  const style = visuals.wordSyncStyle || 'glow-fade'; // 'glow-fade' | 'spotlight' | 'karaoke-fill'
+  const fadeDur = Math.max(0.04, visuals.wordFadeDuration ?? 0.28);
+  const popScale = Math.max(1.0, Math.min(1.25, visuals.wordPopScale ?? 1.06));
+  const popDelta = popScale - 1.0;
+
+  // Tokenize all sub-lines in block order so wordIndex matches extractBlockWords 1:1
+  const lineLayouts = [];
+  let blockWordCount = 0;
+
+  subLines.forEach((subText, subIdx) => {
+    const rawSubY = yPos + (subIdx - (subLines.length - 1) / 2) * subLineSpacing;
+    const subLineY = isScrolling ? rawSubY : Math.round(rawSubY);
+    const segments = parseTextSegments(subText, visuals.colorLyricBase, rules, true);
+    const items = [];
+
+    segments.forEach((seg) => {
+      const font = seg.isSpecial ? specialFont : baseFont;
+      ctx.font = font;
+      const tokens = seg.text.match(/\S+|\s+/g) || [];
+      tokens.forEach((tok) => {
+        const isWhitespace = /^\s+$/.test(tok);
+        const wordIndex = isWhitespace ? -1 : blockWordCount++;
+        const width = ctx.measureText(tok).width;
+        items.push({
+          text: tok,
+          isWhitespace,
+          wordIndex,
+          isSpecial: seg.isSpecial,
+          specialColor: seg.color,
+          font,
+          width,
+        });
+      });
+    });
+
+    const totalW = items.reduce((sum, it) => sum + it.width, 0);
+    let startX = textX;
+    if (visuals.lyricAlign === 'center') startX = textX - totalW / 2;
+    else if (visuals.lyricAlign === 'right') startX = textX - totalW;
+    if (!isScrolling) startX = Math.round(startX);
+
+    lineLayouts.push({ subLineY, startX, items });
+  });
+
+  const { starts, ends } = resolveWordIntervals(wordTimings, blockWordCount, lineEnd);
+
+  // Determine the currently singing word (highest timed word whose start <= curTime)
+  let currentWordIdx = -1;
+  for (let i = 0; i < blockWordCount; i++) {
+    if (Number.isFinite(starts[i]) && curTime >= starts[i]) {
+      currentWordIdx = i;
+    }
+  }
+
+  ctx.save();
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'alphabetic';
+
+  const drawWordStyled = (item, x, y, fillColor, alpha, glowPx, scaleMul, liftY, withStroke) => {
+    if (alpha <= 0.005) return;
+    ctx.save();
+    ctx.globalAlpha *= alpha;
+    ctx.font = item.font;
+
+    const cx = x + item.width / 2;
+    const cy = y - activeFontSize * 0.35;
+    if (scaleMul !== 1 || liftY !== 0) {
+      ctx.translate(cx, cy + liftY);
+      if (scaleMul !== 1) ctx.scale(scaleMul, scaleMul);
+      ctx.translate(-cx, -cy);
+    }
+
+    if (glowPx > 0) {
+      ctx.save();
+      ctx.shadowColor = glowColor;
+      ctx.shadowBlur = glowPx;
+      ctx.fillStyle = fillColor;
+      ctx.fillText(item.text, x, y);
+      ctx.restore();
+    }
+
+    ctx.shadowBlur = 0;
+    ctx.shadowColor = 'transparent';
+    if (withStroke && strokeWidth > 0) {
+      ctx.lineWidth = strokeWidth * 2;
+      ctx.strokeStyle = strokeColorBase;
+      ctx.strokeText(item.text, x, y);
+    }
+    ctx.fillStyle = fillColor;
+    ctx.fillText(item.text, x, y);
+    ctx.restore();
+  };
+
+  lineLayouts.forEach(({ subLineY, startX, items }) => {
+    let curX = startX;
+    items.forEach((item) => {
+      const x = curX;
+      curX += item.width;
+      if (item.isWhitespace) return;
+
+      const wi = item.wordIndex;
+      const wStart = starts[wi];
+      const wEnd = ends[wi];
+      const activeColor = item.isSpecial ? item.specialColor : visuals.colorLyricActive;
+
+      // Untimed or not reached yet: draw clean un-glowed base word (if baseColorEnabled)
+      if (!Number.isFinite(wStart) || curTime < wStart) {
+        if (baseColorEnabled) {
+          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+        }
+        return;
+      }
+
+      if (style === 'spotlight') {
+        // Spotlight: smooth bloom-in at wStart, smooth dim-out after wEnd
+        const fadeIn = smoothstep01((curTime - wStart) / fadeDur);
+        let spot = fadeIn;
+        if (curTime > wEnd) {
+          const fadeOut = smoothstep01((curTime - wEnd) / (fadeDur * 1.25));
+          spot = fadeIn * (1 - fadeOut);
+        }
+
+        if (baseColorEnabled && spot < 0.99) {
+          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1 - spot * 0.5, 0, 1, 0, true);
+        }
+        if (spot > 0.01) {
+          const liftY = -spot * activeFontSize * 0.09;
+          const sc = 1 + spot * popDelta;
+          const glowPx = rawGlow > 0 ? scaledGlow * (1 + spot * 0.25) : 0;
+          drawWordStyled(item, x, subLineY, activeColor, spot, glowPx, sc, liftY, true);
+        }
+      } else if (style === 'karaoke-fill') {
+        // Smooth left-to-right fill across this exact word over [wStart, wEnd]
+        const wDur = Math.max(0.04, wEnd - wStart);
+        const wProg = Math.max(0, Math.min(1, (curTime - wStart) / wDur));
+
+        if (baseColorEnabled && wProg < 0.999) {
+          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+        }
+
+        if (wProg >= 0.999) {
+          drawWordStyled(item, x, subLineY, activeColor, 1, rawGlow > 0 ? scaledGlow : 0, 1, 0, true);
+        } else if (wProg > 0) {
+          const padX = Math.max(16, Math.ceil(activeFontSize * 0.45));
+          const padTop = Math.max(32, Math.ceil(activeFontSize * 1.55));
+          const padBottom = Math.max(18, Math.ceil(activeFontSize * 0.65));
+          const originX = x - padX;
+          const originY = subLineY - padTop;
+          const revealW = Math.max(1, padX + item.width * wProg);
+          const boxH = Math.ceil(padTop + padBottom);
+          const physW = Math.max(1, Math.ceil(revealW * renderScale));
+          const physH = Math.max(1, Math.ceil(boxH * renderScale));
+          const layer = rawGlow > 0 ? getKaraokeLayer(physW, physH) : null;
+
+          if (layer) {
+            const { canvas: kCanvas, ctx: kCtx } = layer;
+            const drawW = physW / renderScale;
+            const drawH = physH / renderScale;
+            kCtx.save();
+            kCtx.setTransform(1, 0, 0, 1, 0, 0);
+            kCtx.clearRect(0, 0, physW, physH);
+            kCtx.scale(renderScale, renderScale);
+            kCtx.lineJoin = 'round';
+            kCtx.miterLimit = 2;
+            kCtx.font = item.font;
+            kCtx.textAlign = 'left';
+            kCtx.textBaseline = 'alphabetic';
+            kCtx.beginPath();
+            kCtx.rect(0, 0, revealW, drawH);
+            kCtx.clip();
+            if (strokeWidth > 0) {
+              kCtx.lineWidth = strokeWidth * 2;
+              kCtx.strokeStyle = strokeColorBase;
+              kCtx.strokeText(item.text, padX, padTop);
+            }
+            kCtx.fillStyle = activeColor;
+            kCtx.fillText(item.text, padX, padTop);
+            kCtx.restore();
+
+            ctx.save();
+            ctx.shadowColor = glowColor;
+            ctx.shadowBlur = scaledGlow;
+            ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+            ctx.restore();
+
+            ctx.save();
+            ctx.shadowBlur = 0;
+            ctx.shadowColor = 'transparent';
+            ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
+            ctx.restore();
+          } else {
+            ctx.save();
+            ctx.beginPath();
+            ctx.rect(x - padX, subLineY - padTop, padX + item.width * wProg, boxH);
+            ctx.clip();
+            drawWordStyled(item, x, subLineY, activeColor, 1, 0, 1, 0, true);
+            ctx.restore();
+          }
+        }
+      } else {
+        // Default: 'glow-fade' (Ballad Glow — dreamy smooth glow-in + gentle lift on active word, stays lit)
+        const fadeIn = smoothstep01((curTime - wStart) / fadeDur);
+        let activeEmphasis = 0;
+        if (wi === currentWordIdx) {
+          activeEmphasis = fadeIn;
+        } else if (curTime > wEnd) {
+          const easeDown = smoothstep01((curTime - wEnd) / fadeDur);
+          activeEmphasis = Math.max(0, 1 - easeDown);
+        }
+
+        if (baseColorEnabled && fadeIn < 0.99) {
+          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+        }
+        const liftY = -activeEmphasis * activeFontSize * 0.08;
+        const sc = 1 + activeEmphasis * popDelta;
+        const glowPx = rawGlow > 0 ? scaledGlow * (1 + activeEmphasis * 0.3) : 0;
+        drawWordStyled(item, x, subLineY, activeColor, fadeIn, glowPx, sc, liftY, true);
+      }
+    });
+  });
+
+  ctx.restore();
+}
+
 // ── Watermark ─────────────────────────────────────────────────────────────────
 function drawWatermark(ctx, w, h, visuals, offset, renderScale = 1) {
   if (!visuals.watermarkEnabled) return;
@@ -1083,44 +1431,6 @@ function drawDefaultVinyl(ctx, x, y, size, rotation) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-function parseTextSegments(text, baseColor, rules, shouldHighlight) {
-  if (!text) return [];
-  if (!rules || !rules.length) return [{ text, color: baseColor, isSpecial: false }];
-
-  const segments = [];
-  let cursor = 0;
-  while (cursor < text.length) {
-    let matched = false;
-    for (const rule of rules) {
-      const open = rule.pattern;
-      const close = rule.close || '';
-      if (text.startsWith(open, cursor)) {
-        const endIdx = close ? text.indexOf(close, cursor + open.length) : -1;
-        if (close && endIdx !== -1) {
-          segments.push({ text: text.slice(cursor + open.length, endIdx), color: shouldHighlight ? rule.color : baseColor, isSpecial: true });
-          cursor = endIdx + close.length;
-          matched = true; break;
-        } else if (!close) {
-          let end = cursor + open.length;
-          while (end < text.length && text[end] !== ' ') end++;
-          segments.push({ text: text.slice(cursor + open.length, end), color: shouldHighlight ? rule.color : baseColor, isSpecial: true });
-          cursor = end; matched = true; break;
-        }
-      }
-    }
-    if (!matched) {
-      let nextSpecial = text.length;
-      for (const rule of rules) {
-        const idx = text.indexOf(rule.pattern, cursor);
-        if (idx !== -1 && idx < nextSpecial) nextSpecial = idx;
-      }
-      if (nextSpecial > cursor) { segments.push({ text: text.slice(cursor, nextSpecial), color: baseColor, isSpecial: false }); cursor = nextSpecial; }
-      else { segments.push({ text: text[cursor], color: baseColor, isSpecial: false }); cursor++; }
-    }
-  }
-  return segments;
-}
-
 function measureHighlightedTextWidth(ctx, text, fontSize, rules = [], highlightScale = 1.0) {
   if (!text) return 0;
   if (!rules || !rules.length) return ctx.measureText(text).width;

@@ -116,13 +116,66 @@ export default function TabEffects() {
         <ToggleRow id="toggle-karaoke" label="Bật hiệu ứng Karaoke"
           checked={v?.karaokeEnabled !== false} onChange={(c) => sv('karaokeEnabled', c)} />
         {v?.karaokeEnabled !== false && (
-          <div className="form-group">
-            <label>Kiểu hiệu ứng Karaoke</label>
-            <select value={v?.karaokeMode || 'char'} onChange={(e) => sv('karaokeMode', e.target.value)}>
-              <option value="char">Từng ký tự – Trái sang Phải (Mặc định)</option>
-              <option value="word">Từng từ – Mỗi từ sáng lên theo nhạc</option>
-            </select>
-          </div>
+          <>
+            <div className="form-group">
+              <label>Kiểu hiệu ứng Karaoke (khi chưa đặt nhịp từng từ)</label>
+              <select value={v?.karaokeMode || 'char'} onChange={(e) => sv('karaokeMode', e.target.value)}>
+                <option value="char">Từng ký tự – Trái sang Phải (Mặc định)</option>
+                <option value="word">Từng từ – Tự động chia đều</option>
+              </select>
+            </div>
+
+            <div
+              style={{
+                marginTop: '10px',
+                marginBottom: '12px',
+                padding: '10px 12px',
+                borderRadius: '8px',
+                border: '1px solid var(--color-border)',
+                background: 'rgba(99, 102, 241, 0.06)',
+              }}
+            >
+              <div style={{ fontSize: '12px', fontWeight: 600, color: '#fff', marginBottom: '8px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <i className="fa-solid fa-wand-magic-sparkles" style={{ color: 'var(--color-accent)' }}></i>
+                Nhịp Từng Từ (Word-Sync — Nhạc chậm)
+              </div>
+              <div className="form-group" style={{ marginBottom: '8px' }}>
+                <label htmlFor="select-word-sync-style">Hiệu ứng phát sáng từng từ</label>
+                <select
+                  id="select-word-sync-style"
+                  value={v?.wordSyncStyle || 'glow-fade'}
+                  onChange={(e) => sv('wordSyncStyle', e.target.value)}
+                >
+                  <option value="glow-fade">Sáng dần êm ái — Ballad Glow (Mặc định)</option>
+                  <option value="spotlight">Tiêu điểm từng từ — Spotlight (Chỉ sáng từ đang hát)</option>
+                  <option value="karaoke-fill">Quét mượt từng từ — Word Sweep (Theo độ dài ngân)</option>
+                </select>
+              </div>
+              <SliderRow
+                id="slider-word-fade-dur"
+                label="Độ mượt sáng dần (Fade)"
+                min={0.04}
+                max={0.8}
+                step={0.02}
+                value={v?.wordFadeDuration ?? 0.28}
+                displayValue={`${(v?.wordFadeDuration ?? 0.28).toFixed(2)}s`}
+                onChange={(val) => sv('wordFadeDuration', val)}
+              />
+              <SliderRow
+                id="slider-word-pop-scale"
+                label="Độ nổi bật từ đang hát (Nhấn nhẹ)"
+                min={1.0}
+                max={1.2}
+                step={0.01}
+                value={v?.wordPopScale ?? 1.06}
+                displayValue={`${(v?.wordPopScale ?? 1.06).toFixed(2)}x`}
+                onChange={(val) => sv('wordPopScale', val)}
+              />
+              <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginTop: '2px' }}>
+                Vào tab <strong>Thời Gian → Nhịp Từng Từ</strong> ở cột phải để chấm thời gian cho từng từ.
+              </small>
+            </div>
+          </>
         )}
         <SliderRow id="slider-karaoke-speed" label="Tốc độ chuyển màu Karaoke" min={0} max={5} step={0.1}
           value={v?.karaokeSpeed ?? 1.0}
