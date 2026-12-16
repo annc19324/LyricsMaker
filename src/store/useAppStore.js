@@ -28,6 +28,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
   timings: [0, 6.0, 12.0, 18.0, 24.0, 30.0, 36.0, 42.0],
   endTimings: [],
   wordTimings: [],       // Array<Array<number|null>|null> parallel to lyrics blocks
+  wordScales: [],        // Array<Array<number|null>|null> per-word font scale multiplier (0.5..3.0)
   syncMode: 'basic',     // 'basic' | 'karaoke' | 'word'
   karaokeCursorState: 'start', // 'start' | 'end'
   activeRatio: '16:9',
@@ -148,7 +149,7 @@ function loadPersistedState() {
 
 const GLOBAL_PERSIST_KEYS = [
   'songTitle', 'songArtist', 'songChannel', 'rawLyrics', 'audioStart', 'audioEnd',
-  'fadeIn', 'fadeOut', 'volume', 'activeRatio', 'previewZoom', 'timings', 'endTimings', 'wordTimings',
+  'fadeIn', 'fadeOut', 'volume', 'activeRatio', 'previewZoom', 'timings', 'endTimings', 'wordTimings', 'wordScales',
   'highlightRules', 'markKeys', 'activeLeftTab', 'activeRightTab',
   'previewOffset', 'exportOffset', 'syncMode', 'karaokeCursorState', 'pips',
   'bgMediaType', 'mainMediaType', 'bgMediaLoop', 'mainMediaLoop',
@@ -300,8 +301,9 @@ const useAppStore = create((set, get) => ({
     const timings = lyrics.map((l) => l.time);
     const endTimings = lyrics.map((l) => l.endTime);
     const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
-    set({ lyrics, timings, endTimings, wordTimings });
-    persistGlobal({ ...get(), timings, endTimings, wordTimings });
+    const wordScales = lyrics.map((l) => (Array.isArray(l.wordScales) ? l.wordScales : null));
+    set({ lyrics, timings, endTimings, wordTimings, wordScales });
+    persistGlobal({ ...get(), timings, endTimings, wordTimings, wordScales });
   },
 
   setSyncCursor(index, wordIndex = 0) {
@@ -354,10 +356,34 @@ const useAppStore = create((set, get) => ({
   clearWordTimingsAt(lineIndex) {
     const lyrics = [...get().lyrics];
     if (!lyrics[lineIndex]) return;
-    lyrics[lineIndex] = { ...lyrics[lineIndex], wordTimings: null };
+    lyrics[lineIndex] = { ...lyrics[lineIndex], wordTimings: null, wordScales: null };
     const wordTimings = lyrics.map((l) => (Array.isArray(l.wordTimings) ? l.wordTimings : null));
-    set({ lyrics, wordTimings, syncWordIndex: 0 });
-    persistGlobal({ ...get(), wordTimings });
+    const wordScales = lyrics.map((l) => (Array.isArray(l.wordScales) ? l.wordScales : null));
+    set({ lyrics, wordTimings, wordScales, syncWordIndex: 0 });
+    persistGlobal({ ...get(), wordTimings, wordScales });
+  },
+
+  updateWordScaleAt(lineIndex, wordIndex, scaleVal) {
+    const st = get();
+    const lyrics = [...st.lyrics];
+    const line = lyrics[lineIndex];
+    if (!line) return;
+
+    const words = extractBlockWords(line.text, st.highlightRules);
+    const nextWs = Array.isArray(line.wordScales) ? [...line.wordScales] : new Array(words.length).fill(null);
+    while (nextWs.length < words.length) nextWs.push(null);
+
+    if (scaleVal === null || scaleVal === undefined || isNaN(scaleVal) || Math.abs(scaleVal - 1) < 0.005) {
+      nextWs[wordIndex] = null;
+    } else {
+      nextWs[wordIndex] = Math.max(0.5, Math.min(3.0, Number(scaleVal)));
+    }
+
+    const hasAny = nextWs.some((v) => typeof v === 'number' && Math.abs(v - 1) >= 0.005);
+    lyrics[lineIndex] = { ...line, wordScales: hasAny ? nextWs : null };
+    const wordScales = lyrics.map((l) => (Array.isArray(l.wordScales) ? l.wordScales : null));
+    set({ lyrics, wordScales });
+    persistGlobal({ ...get(), wordScales });
   },
 
   autoDistributeWordsAt(lineIndex, audioDuration = 60) {

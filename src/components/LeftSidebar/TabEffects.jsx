@@ -163,10 +163,10 @@ export default function TabEffects() {
               />
               <SliderRow
                 id="slider-word-pop-scale"
-                label="Độ nổi bật từ đang hát (Nhấn nhẹ)"
+                label="Độ to từ đang hát (Phóng to khi sáng)"
                 min={1.0}
-                max={1.2}
-                step={0.01}
+                max={2.5}
+                step={0.02}
                 value={v?.wordPopScale ?? 1.06}
                 displayValue={`${(v?.wordPopScale ?? 1.06).toFixed(2)}x`}
                 onChange={(val) => sv('wordPopScale', val)}

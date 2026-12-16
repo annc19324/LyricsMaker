@@ -99,7 +99,7 @@ export default function App() {
   useEffect(() => {
     const st = useAppStore.getState();
     if (st.rawLyrics && st.lyrics.length === 0) {
-      const lyr = buildLyricsFromRaw(st.rawLyrics, st.timings, st.endTimings, [], st.wordTimings);
+      const lyr = buildLyricsFromRaw(st.rawLyrics, st.timings, st.endTimings, [], st.wordTimings, st.wordScales);
       updateLyrics(lyr);
       setSyncCursor(findFirstUnsyncedIndex(lyr));
     }

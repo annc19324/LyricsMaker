@@ -29,16 +29,21 @@ const WordChipsEditor = memo(function WordChipsEditor({
   lineIdx,
   text,
   wordTimings,
+  wordScales,
   syncWordIndex,
   highlightRules,
   onSelectWord,
   onCommitWordTime,
   onStampCurrentWord,
+  onChangeWordScale,
 }) {
   const words = useMemo(() => extractBlockWords(text, highlightRules), [text, highlightRules]);
   const safeWordIdx = words.length > 0 ? Math.max(0, Math.min(syncWordIndex, words.length - 1)) : 0;
   const activeWord = words[safeWordIdx];
   const activeWordTime = Array.isArray(wordTimings) ? wordTimings[safeWordIdx] : null;
+  const activeWordScale = (Array.isArray(wordScales) && typeof wordScales[safeWordIdx] === 'number' && wordScales[safeWordIdx] > 0)
+    ? wordScales[safeWordIdx]
+    : 1.0;
   const wordTimeInputRef = useRef(null);
 
   useEffect(() => {
@@ -57,54 +62,89 @@ const WordChipsEditor = memo(function WordChipsEditor({
       <div className="word-chips-grid">
         {words.map((w) => {
           const wt = Array.isArray(wordTimings) ? wordTimings[w.wordIndex] : null;
+          const ws = Array.isArray(wordScales) ? wordScales[w.wordIndex] : null;
           const isTimed = typeof wt === 'number' && Number.isFinite(wt) && wt >= 0;
+          const hasScale = typeof ws === 'number' && Number.isFinite(ws) && Math.abs(ws - 1) >= 0.01;
           const isArmed = w.wordIndex === safeWordIdx;
           return (
             <button
               key={w.wordIndex}
               type="button"
               className={`word-chip${isTimed ? ' timed' : ''}${isArmed ? ' armed' : ''}`}
-              title={isTimed ? `Từ "${w.text}" — ${wt.toFixed(2)}s (Click để chọn & tua tới)` : `Chọn từ "${w.text}" để chấm nhịp`}
+              title={isTimed ? `Từ "${w.text}" — ${wt.toFixed(2)}s${hasScale ? ` • Cỡ ${ws.toFixed(2)}x` : ''} (Click để chọn & tua tới)` : `Chọn từ "${w.text}" để chấm nhịp / chỉnh độ to`}
               onClick={() => onSelectWord(lineIdx, w.wordIndex, isTimed ? wt : null)}
             >
               <span className="word-chip-label">{w.text}</span>
-              <span className="word-chip-time">{isTimed ? `${wt.toFixed(2)}s` : '--'}</span>
+              <span className="word-chip-time">
+                {isTimed ? `${wt.toFixed(2)}s` : '--'}
+                {hasScale && <span className="word-chip-scale"> {ws.toFixed(1)}x</span>}
+              </span>
             </button>
           );
         })}
       </div>
 
       {activeWord && (
-        <div className="word-fine-tune-row">
-          <span className="word-fine-label" title={activeWord.text}>
-            Từ &ldquo;{activeWord.text}&rdquo;:
-          </span>
-          <input
-            ref={wordTimeInputRef}
-            type="text"
-            className="word-time-input"
-            placeholder="giây..."
-            defaultValue={typeof activeWordTime === 'number' ? activeWordTime.toFixed(3) : ''}
-            onBlur={(e) => onCommitWordTime(lineIdx, safeWordIdx, e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
-          />
-          <button
-            type="button"
-            className="btn btn-secondary btn-small"
-            title="Đặt thời gian hiện tại của nhạc cho từ này"
-            onClick={() => onStampCurrentWord(lineIdx, safeWordIdx)}
-          >
-            <i className="fa-solid fa-stopwatch"></i> Gán
-          </button>
-          <button
-            type="button"
-            className="btn btn-secondary btn-small"
-            title="Xóa mốc thời gian của từ này"
-            onClick={() => onCommitWordTime(lineIdx, safeWordIdx, '')}
-          >
-            ×
-          </button>
-        </div>
+        <>
+          <div className="word-fine-tune-row">
+            <span className="word-fine-label" title={activeWord.text}>
+              Từ &ldquo;{activeWord.text}&rdquo;:
+            </span>
+            <input
+              ref={wordTimeInputRef}
+              type="text"
+              className="word-time-input"
+              placeholder="giây..."
+              defaultValue={typeof activeWordTime === 'number' ? activeWordTime.toFixed(3) : ''}
+              onBlur={(e) => onCommitWordTime(lineIdx, safeWordIdx, e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }}
+            />
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              title="Đặt thời gian hiện tại của nhạc cho từ này"
+              onClick={() => onStampCurrentWord(lineIdx, safeWordIdx)}
+            >
+              <i className="fa-solid fa-stopwatch"></i> Gán
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-small"
+              title="Xóa mốc thời gian của từ này"
+              onClick={() => onCommitWordTime(lineIdx, safeWordIdx, '')}
+            >
+              ×
+            </button>
+          </div>
+
+          <div className="word-size-row">
+            <span className="word-size-label">
+              <i className="fa-solid fa-text-height"></i> Độ to từ này:
+            </span>
+            <input
+              id="slider-single-word-scale"
+              type="range"
+              min="0.5"
+              max="3.0"
+              step="0.05"
+              value={activeWordScale}
+              onChange={(e) => onChangeWordScale(lineIdx, safeWordIdx, parseFloat(e.target.value))}
+              style={{ flex: 1 }}
+            />
+            <span className="word-size-val">{activeWordScale.toFixed(2)}x</span>
+            {Math.abs(activeWordScale - 1) >= 0.01 && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-small"
+                style={{ padding: '2px 6px', fontSize: '10px' }}
+                title="Đưa cỡ chữ từ này về 1.0x"
+                onClick={() => onChangeWordScale(lineIdx, safeWordIdx, 1.0)}
+              >
+                1x
+              </button>
+            )}
+          </div>
+        </>
       )}
     </div>
   );
@@ -116,6 +156,7 @@ const TimingRow = memo(function TimingRow({
   time,
   endTime,
   wordTimings,
+  wordScales,
   isActive,
   syncMode,
   syncWordIndex,
@@ -127,6 +168,7 @@ const TimingRow = memo(function TimingRow({
   onSelectWord,
   onCommitWordTime,
   onStampCurrentWord,
+  onChangeWordScale,
 }) {
   const startInputRef = useRef(null);
   const endInputRef = useRef(null);
@@ -216,11 +258,13 @@ const TimingRow = memo(function TimingRow({
           lineIdx={idx}
           text={text}
           wordTimings={wordTimings}
+          wordScales={wordScales}
           syncWordIndex={syncWordIndex}
           highlightRules={highlightRules}
           onSelectWord={onSelectWord}
           onCommitWordTime={onCommitWordTime}
           onStampCurrentWord={onStampCurrentWord}
+          onChangeWordScale={onChangeWordScale}
         />
       )}
     </div>
@@ -238,6 +282,7 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
   const setSyncWordIndex = useAppStore((s) => s.setSyncWordIndex);
   const updateTimingAt = useAppStore((s) => s.updateTimingAt);
   const updateWordTimingAt = useAppStore((s) => s.updateWordTimingAt);
+  const updateWordScaleAt = useAppStore((s) => s.updateWordScaleAt);
   const clearWordTimingsAt = useAppStore((s) => s.clearWordTimingsAt);
   const autoDistributeWordsAt = useAppStore((s) => s.autoDistributeWordsAt);
   const stepBackWordSync = useAppStore((s) => s.stepBackWordSync);
@@ -278,7 +323,7 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
   };
 
   const handleClearTimings = () => {
-    const cleared = lyrics.map((l) => ({ ...l, time: 0, endTime: null, wordTimings: null }));
+    const cleared = lyrics.map((l) => ({ ...l, time: 0, endTime: null, wordTimings: null, wordScales: null }));
     updateLyrics(cleared);
     setSyncCursor(0, 0);
     set({ karaokeCursorState: 'start' });
@@ -355,6 +400,10 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
     }
     showToast(`✨ Gán "${words[wordIdx]?.text || ''}" = ${cur.toFixed(2)}s`, 'success', 900);
   }, [initAudioContext, audioRef, updateWordTimingAt, setSyncWordIndex]);
+
+  const handleChangeWordScale = useCallback((lineIdx, wordIdx, scaleVal) => {
+    updateWordScaleAt(lineIdx, wordIdx, scaleVal);
+  }, [updateWordScaleAt]);
 
   const handleStepBackWord = () => {
     const prev = stepBackWordSync();
@@ -500,6 +549,7 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
               time={line.time}
               endTime={line.endTime}
               wordTimings={line.wordTimings}
+              wordScales={line.wordScales}
               isActive={idx === syncCursorIndex}
               syncMode={syncMode}
               syncWordIndex={idx === syncCursorIndex ? syncWordIndex : 0}
@@ -511,6 +561,7 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
               onSelectWord={handleSelectWord}
               onCommitWordTime={handleCommitWordTime}
               onStampCurrentWord={handleStampCurrentWord}
+              onChangeWordScale={handleChangeWordScale}
             />
           ))}
         </div>

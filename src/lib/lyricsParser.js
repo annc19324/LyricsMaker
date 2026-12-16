@@ -115,20 +115,30 @@ export function hasValidWordTimings(lyric) {
 }
 
 /**
- * Merges raw text + existing timings/endTimings/wordTimings into a lyrics array.
+ * Checks whether a lyric block has any custom per-word scale (!== 1).
+ */
+export function hasCustomWordScales(lyric) {
+  if (!lyric || !Array.isArray(lyric.wordScales) || lyric.wordScales.length === 0) return false;
+  return lyric.wordScales.some((s) => typeof s === 'number' && Number.isFinite(s) && s > 0 && Math.abs(s - 1) > 0.005);
+}
+
+/**
+ * Merges raw text + existing timings/endTimings/wordTimings/wordScales into a lyrics array.
  */
 export function buildLyricsFromRaw(
   rawText,
   timings = [],
   endTimings = [],
   prevLyrics = [],
-  wordTimingsList = []
+  wordTimingsList = [],
+  wordScalesList = []
 ) {
   const blocks = parseLyricsText(rawText);
   return blocks.map((block, idx) => {
     let t = null;
     let et = null;
     let wt = null;
+    let ws = null;
     if (timings[idx] !== undefined) {
       t = timings[idx];
     } else if (prevLyrics[idx]) {
@@ -144,7 +154,12 @@ export function buildLyricsFromRaw(
     } else if (Array.isArray(prevLyrics[idx]?.wordTimings)) {
       wt = [...prevLyrics[idx].wordTimings];
     }
-    return { text: block, time: t, endTime: et, wordTimings: wt };
+    if (Array.isArray(wordScalesList[idx])) {
+      ws = [...wordScalesList[idx]];
+    } else if (Array.isArray(prevLyrics[idx]?.wordScales)) {
+      ws = [...prevLyrics[idx].wordScales];
+    }
+    return { text: block, time: t, endTime: et, wordTimings: wt, wordScales: ws };
   });
 }
 

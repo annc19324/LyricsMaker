@@ -1161,6 +1161,32 @@ input[type="range"]::-webkit-slider-thumb:hover {
   border-color: var(--color-primary);
 }
 
+.word-chip-scale {
+  color: #a5b4fc;
+  font-weight: 600;
+}
+
+.word-size-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.word-size-label {
+  font-size: 11px;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
+
+.word-size-val {
+  font-size: 11px;
+  font-family: monospace;
+  color: #a5b4fc;
+  min-width: 36px;
+  text-align: right;
+  font-weight: 600;
+}
+
 .timing-row-new:hover {
   background-color: rgba(255, 255, 255, 0.02);
 }

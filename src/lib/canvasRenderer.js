@@ -3,7 +3,7 @@
  * Pure canvas drawing functions. No React, no store — receives all data as arguments.
  */
 import { getAnimatedFrameAtTime } from './animatedImage.js';
-import { parseTextSegments, hasValidWordTimings } from './lyricsParser.js';
+import { parseTextSegments, hasValidWordTimings, hasCustomWordScales } from './lyricsParser.js';
 
 function resolveDrawableMedia(mediaType, imageEl, videoEl, animated, curTime, loopEnabled = true, bgRemove = null) {
   if (mediaType === 'image') {
@@ -715,8 +715,10 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, r
     const activeStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: strokeColorBase } : null;
     const inactiveStrokeOpts = strokeWidth > 0 ? { width: strokeWidth, color: inactiveStrokeColor } : null;
 
-    // ── Word-Sync (Nhịp Từng Từ) path when this active block has per-word timestamps ──
-    const useWordSync = isActive && karaokeEnabled && hasValidWordTimings(lyrics[i]);
+    // ── Word-Sync (Nhịp Từng Từ) path when block has per-word timestamps (active) or custom per-word sizes (active & inactive) ──
+    const blockHasWordTimings = hasValidWordTimings(lyrics[i]);
+    const blockHasWordScales = hasCustomWordScales(lyrics[i]);
+    const useWordSync = (isActive && karaokeEnabled && blockHasWordTimings) || blockHasWordScales;
     if (useWordSync) {
       const lineEnd = (lyrics[i].endTime !== undefined && lyrics[i].endTime !== null && lyrics[i].endTime > (lyrics[i].time || 0))
         ? lyrics[i].endTime
@@ -737,13 +739,18 @@ function drawLyrics(ctx, w, h, curTime, visuals, lyrics, rules, audioDuration, r
         highlightScale,
         baseColorEnabled,
         strokeWidth,
-        strokeColorBase,
+        strokeColorBase: isActive ? strokeColorBase : (inactiveStrokeColor || strokeColorBase),
         rawGlow,
         scaledGlow,
         glowColor,
         renderScale,
         curTime,
-        wordTimings: lyrics[i].wordTimings,
+        wordTimings: isActive && blockHasWordTimings && karaokeEnabled ? lyrics[i].wordTimings : null,
+        wordScales: lyrics[i].wordScales || null,
+        isActive,
+        lineOpacity,
+        hasTimedWords: isActive && blockHasWordTimings && karaokeEnabled,
+        hasReachedFirstLyric: hasReachedFirstLyric || lyrics[i].time === null,
         lineEnd,
       });
       ctx.restore();
@@ -1113,20 +1120,27 @@ function drawWordSyncedBlock({
   renderScale,
   curTime,
   wordTimings,
+  wordScales,
+  isActive = true,
+  lineOpacity = 1,
+  hasTimedWords = true,
+  hasReachedFirstLyric = true,
   lineEnd,
 }) {
   const baseFont = ctx.font;
-  const specialFont = highlightScale !== 1.0
-    ? baseFont.replace(/\d+(?:\.\d+)?px/, `${activeFontSize * highlightScale}px`)
-    : baseFont;
+  const makeScaledFont = (mul) => (
+    Math.abs(mul - 1) < 0.002
+      ? baseFont
+      : baseFont.replace(/\d+(?:\.\d+)?px/, `${(activeFontSize * mul).toFixed(2)}px`)
+  );
 
   const style = visuals.wordSyncStyle || 'glow-fade'; // 'glow-fade' | 'spotlight' | 'karaoke-fill'
   const fadeDur = Math.max(0.04, visuals.wordFadeDuration ?? 0.28);
-  const popScale = Math.max(1.0, Math.min(1.25, visuals.wordPopScale ?? 1.06));
+  const popScale = Math.max(1.0, Math.min(2.5, visuals.wordPopScale ?? 1.06));
   const popDelta = popScale - 1.0;
 
-  // Tokenize all sub-lines in block order so wordIndex matches extractBlockWords 1:1
-  const lineLayouts = [];
+  // Step 1: Tokenize all sub-lines in block order so wordIndex matches extractBlockWords 1:1
+  const rawLines = [];
   let blockWordCount = 0;
 
   subLines.forEach((subText, subIdx) => {
@@ -1136,56 +1150,113 @@ function drawWordSyncedBlock({
     const items = [];
 
     segments.forEach((seg) => {
-      const font = seg.isSpecial ? specialFont : baseFont;
-      ctx.font = font;
       const tokens = seg.text.match(/\S+|\s+/g) || [];
       tokens.forEach((tok) => {
         const isWhitespace = /^\s+$/.test(tok);
         const wordIndex = isWhitespace ? -1 : blockWordCount++;
-        const width = ctx.measureText(tok).width;
+        const customScale = (!isWhitespace && Array.isArray(wordScales) && typeof wordScales[wordIndex] === 'number' && wordScales[wordIndex] > 0)
+          ? Math.max(0.5, Math.min(3.0, wordScales[wordIndex]))
+          : 1.0;
+        const sizeMul = (seg.isSpecial ? highlightScale : 1.0) * customScale;
+        const font = makeScaledFont(sizeMul);
+        ctx.font = font;
+        const baseWidth = ctx.measureText(tok).width;
         items.push({
           text: tok,
           isWhitespace,
           wordIndex,
           isSpecial: seg.isSpecial,
           specialColor: seg.color,
+          customScale,
+          sizeMul,
           font,
-          width,
+          baseWidth,
         });
       });
     });
 
-    const totalW = items.reduce((sum, it) => sum + it.width, 0);
-    let startX = textX;
-    if (visuals.lyricAlign === 'center') startX = textX - totalW / 2;
-    else if (visuals.lyricAlign === 'right') startX = textX - totalW;
-    if (!isScrolling) startX = Math.round(startX);
-
-    lineLayouts.push({ subLineY, startX, items });
+    rawLines.push({ subLineY, items });
   });
 
-  const { starts, ends } = resolveWordIntervals(wordTimings, blockWordCount, lineEnd);
+  const { starts, ends } = hasTimedWords
+    ? resolveWordIntervals(wordTimings, blockWordCount, lineEnd)
+    : { starts: new Array(blockWordCount).fill(Infinity), ends: new Array(blockWordCount).fill(Infinity) };
 
   // Determine the currently singing word (highest timed word whose start <= curTime)
   let currentWordIdx = -1;
-  for (let i = 0; i < blockWordCount; i++) {
-    if (Number.isFinite(starts[i]) && curTime >= starts[i]) {
-      currentWordIdx = i;
+  if (hasTimedWords) {
+    for (let i = 0; i < blockWordCount; i++) {
+      if (Number.isFinite(starts[i]) && curTime >= starts[i]) {
+        currentWordIdx = i;
+      }
     }
   }
+
+  // Step 2: Precompute per-word live pop emphasis so neighboring words glide apart smoothly when active word zooms up!
+  const wordStates = new Array(blockWordCount);
+  for (let wi = 0; wi < blockWordCount; wi++) {
+    if (!hasTimedWords) {
+      wordStates[wi] = { reached: hasReachedFirstLyric, fadeIn: 1, spot: 1, wProg: 1, activeEmphasis: 0, livePopScale: 1 };
+      continue;
+    }
+    const wStart = starts[wi];
+    const wEnd = ends[wi];
+    if (!Number.isFinite(wStart) || curTime < wStart) {
+      wordStates[wi] = { reached: false, fadeIn: 0, spot: 0, wProg: 0, activeEmphasis: 0, livePopScale: 1 };
+      continue;
+    }
+    const fadeIn = smoothstep01((curTime - wStart) / fadeDur);
+    let spot = fadeIn;
+    if (curTime > wEnd) {
+      const fadeOut = smoothstep01((curTime - wEnd) / (fadeDur * 1.25));
+      spot = fadeIn * (1 - fadeOut);
+    }
+    const wDur = Math.max(0.04, wEnd - wStart);
+    const wProg = Math.max(0, Math.min(1, (curTime - wStart) / wDur));
+
+    let activeEmphasis = 0;
+    if (style === 'spotlight') {
+      activeEmphasis = spot;
+    } else if (wi === currentWordIdx) {
+      activeEmphasis = fadeIn;
+    } else if (curTime > wEnd) {
+      activeEmphasis = Math.max(0, 1 - smoothstep01((curTime - wEnd) / fadeDur));
+    }
+
+    const livePopScale = 1 + activeEmphasis * popDelta;
+    wordStates[wi] = { reached: true, fadeIn, spot, wProg, activeEmphasis, livePopScale };
+  }
+
+  // Step 3: Compute dynamic line widths using livePopScale so large active words never overlap neighbors
+  const lineLayouts = rawLines.map(({ subLineY, items }) => {
+    let totalW = 0;
+    const laidOutItems = items.map((it) => {
+      const liveScale = it.isWhitespace ? 1 : (wordStates[it.wordIndex]?.livePopScale || 1);
+      const slotWidth = it.baseWidth * liveScale;
+      totalW += slotWidth;
+      return { ...it, liveScale, slotWidth };
+    });
+    let startX = textX;
+    if (visuals.lyricAlign === 'center') startX = textX - totalW / 2;
+    else if (visuals.lyricAlign === 'right') startX = textX - totalW;
+    if (!isScrolling && popDelta === 0) startX = Math.round(startX);
+    return { subLineY, startX, items: laidOutItems };
+  });
 
   ctx.save();
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
 
-  const drawWordStyled = (item, x, y, fillColor, alpha, glowPx, scaleMul, liftY, withStroke) => {
+  const drawWordStyled = (item, slotX, y, fillColor, alpha, glowPx, scaleMul, liftY, withStroke) => {
     if (alpha <= 0.005) return;
     ctx.save();
     ctx.globalAlpha *= alpha;
     ctx.font = item.font;
 
-    const cx = x + item.width / 2;
-    const cy = y - activeFontSize * 0.35;
+    // Anchor horizontally at slot center so word expands evenly into its dynamically reserved slotWidth
+    const drawX = slotX + (item.slotWidth - item.baseWidth) / 2;
+    const cx = slotX + item.slotWidth / 2;
+    const cy = y - activeFontSize * item.sizeMul * 0.35;
     if (scaleMul !== 1 || liftY !== 0) {
       ctx.translate(cx, cy + liftY);
       if (scaleMul !== 1) ctx.scale(scaleMul, scaleMul);
@@ -1197,7 +1268,7 @@ function drawWordSyncedBlock({
       ctx.shadowColor = glowColor;
       ctx.shadowBlur = glowPx;
       ctx.fillStyle = fillColor;
-      ctx.fillText(item.text, x, y);
+      ctx.fillText(item.text, drawX, y);
       ctx.restore();
     }
 
@@ -1206,82 +1277,100 @@ function drawWordSyncedBlock({
     if (withStroke && strokeWidth > 0) {
       ctx.lineWidth = strokeWidth * 2;
       ctx.strokeStyle = strokeColorBase;
-      ctx.strokeText(item.text, x, y);
+      ctx.strokeText(item.text, drawX, y);
     }
     ctx.fillStyle = fillColor;
-    ctx.fillText(item.text, x, y);
+    ctx.fillText(item.text, drawX, y);
     ctx.restore();
   };
 
   lineLayouts.forEach(({ subLineY, startX, items }) => {
     let curX = startX;
     items.forEach((item) => {
-      const x = curX;
-      curX += item.width;
+      const slotX = curX;
+      curX += item.slotWidth;
       if (item.isWhitespace) return;
 
       const wi = item.wordIndex;
-      const wStart = starts[wi];
-      const wEnd = ends[wi];
+      const ws = wordStates[wi];
       const activeColor = item.isSpecial ? item.specialColor : visuals.colorLyricActive;
 
+      // Custom word sizes WITHOUT per-word timings (or inactive preview lines with custom word sizes)
+      if (!hasTimedWords) {
+        if (!isActive) {
+          if (baseColorEnabled) {
+            drawWordStyled(item, slotX, subLineY, hexToRgba(visuals.colorLyricBase, lineOpacity), 1, 0, 1, 0, true);
+          }
+          return;
+        }
+        const clr = hasReachedFirstLyric ? activeColor : visuals.colorLyricBase;
+        const glowPx = hasReachedFirstLyric && rawGlow > 0 ? scaledGlow : 0;
+        drawWordStyled(item, slotX, subLineY, clr, 1, glowPx, 1, 0, true);
+        return;
+      }
+
       // Untimed or not reached yet: draw clean un-glowed base word (if baseColorEnabled)
-      if (!Number.isFinite(wStart) || curTime < wStart) {
+      if (!ws.reached) {
         if (baseColorEnabled) {
-          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+          drawWordStyled(item, slotX, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
         }
         return;
       }
 
-      if (style === 'spotlight') {
-        // Spotlight: smooth bloom-in at wStart, smooth dim-out after wEnd
-        const fadeIn = smoothstep01((curTime - wStart) / fadeDur);
-        let spot = fadeIn;
-        if (curTime > wEnd) {
-          const fadeOut = smoothstep01((curTime - wEnd) / (fadeDur * 1.25));
-          spot = fadeIn * (1 - fadeOut);
-        }
+      const wordFontH = activeFontSize * item.sizeMul;
 
+      if (style === 'spotlight') {
+        const spot = ws.spot;
+        const liftY = -spot * Math.min(activeFontSize * 0.12, wordFontH * 0.09);
         if (baseColorEnabled && spot < 0.99) {
-          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1 - spot * 0.5, 0, 1, 0, true);
+          drawWordStyled(item, slotX, subLineY, visuals.colorLyricBase, 1, 0, ws.livePopScale, liftY, true);
         }
         if (spot > 0.01) {
-          const liftY = -spot * activeFontSize * 0.09;
-          const sc = 1 + spot * popDelta;
           const glowPx = rawGlow > 0 ? scaledGlow * (1 + spot * 0.25) : 0;
-          drawWordStyled(item, x, subLineY, activeColor, spot, glowPx, sc, liftY, true);
+          drawWordStyled(item, slotX, subLineY, activeColor, spot, glowPx, ws.livePopScale, liftY, true);
         }
       } else if (style === 'karaoke-fill') {
-        // Smooth left-to-right fill across this exact word over [wStart, wEnd]
-        const wDur = Math.max(0.04, wEnd - wStart);
-        const wProg = Math.max(0, Math.min(1, (curTime - wStart) / wDur));
+        const wProg = ws.wProg;
+        const sc = ws.livePopScale;
+        const liftY = -ws.activeEmphasis * Math.min(activeFontSize * 0.1, wordFontH * 0.07);
 
         if (baseColorEnabled && wProg < 0.999) {
-          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+          drawWordStyled(item, slotX, subLineY, visuals.colorLyricBase, 1, 0, sc, liftY, true);
         }
 
         if (wProg >= 0.999) {
-          drawWordStyled(item, x, subLineY, activeColor, 1, rawGlow > 0 ? scaledGlow : 0, 1, 0, true);
+          drawWordStyled(item, slotX, subLineY, activeColor, 1, rawGlow > 0 ? scaledGlow : 0, sc, liftY, true);
         } else if (wProg > 0) {
-          const padX = Math.max(16, Math.ceil(activeFontSize * 0.45));
-          const padTop = Math.max(32, Math.ceil(activeFontSize * 1.55));
-          const padBottom = Math.max(18, Math.ceil(activeFontSize * 0.65));
-          const originX = x - padX;
+          const drawX = slotX + (item.slotWidth - item.baseWidth) / 2;
+          const cx = slotX + item.slotWidth / 2;
+          const cy = subLineY - wordFontH * 0.35;
+          const padX = Math.max(16, Math.ceil(wordFontH * 0.45));
+          const padTop = Math.max(32, Math.ceil(wordFontH * 1.55));
+          const padBottom = Math.max(18, Math.ceil(wordFontH * 0.65));
+          const originX = drawX - padX;
           const originY = subLineY - padTop;
-          const revealW = Math.max(1, padX + item.width * wProg);
+          const revealW = Math.max(1, padX + item.baseWidth * wProg);
           const boxH = Math.ceil(padTop + padBottom);
-          const physW = Math.max(1, Math.ceil(revealW * renderScale));
-          const physH = Math.max(1, Math.ceil(boxH * renderScale));
+          const effScale = renderScale * sc;
+          const physW = Math.max(1, Math.ceil(revealW * effScale));
+          const physH = Math.max(1, Math.ceil(boxH * effScale));
           const layer = rawGlow > 0 ? getKaraokeLayer(physW, physH) : null;
+
+          ctx.save();
+          if (sc !== 1 || liftY !== 0) {
+            ctx.translate(cx, cy + liftY);
+            if (sc !== 1) ctx.scale(sc, sc);
+            ctx.translate(-cx, -cy);
+          }
 
           if (layer) {
             const { canvas: kCanvas, ctx: kCtx } = layer;
-            const drawW = physW / renderScale;
-            const drawH = physH / renderScale;
+            const drawW = physW / effScale;
+            const drawH = physH / effScale;
             kCtx.save();
             kCtx.setTransform(1, 0, 0, 1, 0, 0);
             kCtx.clearRect(0, 0, physW, physH);
-            kCtx.scale(renderScale, renderScale);
+            kCtx.scale(effScale, effScale);
             kCtx.lineJoin = 'round';
             kCtx.miterLimit = 2;
             kCtx.font = item.font;
@@ -1311,32 +1400,29 @@ function drawWordSyncedBlock({
             ctx.drawImage(kCanvas, 0, 0, physW, physH, originX, originY, drawW, drawH);
             ctx.restore();
           } else {
-            ctx.save();
             ctx.beginPath();
-            ctx.rect(x - padX, subLineY - padTop, padX + item.width * wProg, boxH);
+            ctx.rect(drawX - padX, subLineY - padTop, padX + item.baseWidth * wProg, boxH);
             ctx.clip();
-            drawWordStyled(item, x, subLineY, activeColor, 1, 0, 1, 0, true);
-            ctx.restore();
+            ctx.font = item.font;
+            if (strokeWidth > 0) {
+              ctx.lineWidth = strokeWidth * 2;
+              ctx.strokeStyle = strokeColorBase;
+              ctx.strokeText(item.text, drawX, subLineY);
+            }
+            ctx.fillStyle = activeColor;
+            ctx.fillText(item.text, drawX, subLineY);
           }
+          ctx.restore();
         }
       } else {
-        // Default: 'glow-fade' (Ballad Glow — dreamy smooth glow-in + gentle lift on active word, stays lit)
-        const fadeIn = smoothstep01((curTime - wStart) / fadeDur);
-        let activeEmphasis = 0;
-        if (wi === currentWordIdx) {
-          activeEmphasis = fadeIn;
-        } else if (curTime > wEnd) {
-          const easeDown = smoothstep01((curTime - wEnd) / fadeDur);
-          activeEmphasis = Math.max(0, 1 - easeDown);
-        }
-
+        // Default: 'glow-fade' (Ballad Glow — dreamy smooth glow-in + scalable active emphasis, stays lit)
+        const fadeIn = ws.fadeIn;
+        const liftY = -ws.activeEmphasis * Math.min(activeFontSize * 0.11, wordFontH * 0.08);
         if (baseColorEnabled && fadeIn < 0.99) {
-          drawWordStyled(item, x, subLineY, visuals.colorLyricBase, 1, 0, 1, 0, true);
+          drawWordStyled(item, slotX, subLineY, visuals.colorLyricBase, 1, 0, ws.livePopScale, liftY, true);
         }
-        const liftY = -activeEmphasis * activeFontSize * 0.08;
-        const sc = 1 + activeEmphasis * popDelta;
-        const glowPx = rawGlow > 0 ? scaledGlow * (1 + activeEmphasis * 0.3) : 0;
-        drawWordStyled(item, x, subLineY, activeColor, fadeIn, glowPx, sc, liftY, true);
+        const glowPx = rawGlow > 0 ? scaledGlow * (1 + ws.activeEmphasis * 0.3) : 0;
+        drawWordStyled(item, slotX, subLineY, activeColor, fadeIn, glowPx, ws.livePopScale, liftY, true);
       }
     });
   });

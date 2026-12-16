@@ -11,6 +11,7 @@ export default function TabLyricsInput() {
   const timings = useAppStore((s) => s.timings);
   const endTimings = useAppStore((s) => s.endTimings);
   const wordTimings = useAppStore((s) => s.wordTimings);
+  const wordScales = useAppStore((s) => s.wordScales);
   const lyrics = useAppStore((s) => s.lyrics);
   const set = useAppStore((s) => s.set);
   const updateLyrics = useAppStore((s) => s.updateLyrics);
@@ -18,7 +19,7 @@ export default function TabLyricsInput() {
 
   // Auto-parse on rawLyrics change so it syncs immediately without clicking a button
   useEffect(() => {
-    const newLyrics = buildLyricsFromRaw(rawLyrics, timings, endTimings, lyrics, wordTimings);
+    const newLyrics = buildLyricsFromRaw(rawLyrics, timings, endTimings, lyrics, wordTimings, wordScales);
     updateLyrics(newLyrics);
     setSyncCursor(findFirstUnsyncedIndex(newLyrics));
   }, [rawLyrics]); // eslint-disable-line react-hooks/exhaustive-deps
