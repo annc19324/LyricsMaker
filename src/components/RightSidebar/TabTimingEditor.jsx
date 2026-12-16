@@ -290,6 +290,8 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
   const updateLyrics = useAppStore((s) => s.updateLyrics);
   const syncMode = useAppStore((s) => s.syncMode);
   const karaokeCursorState = useAppStore((s) => s.karaokeCursorState);
+  const wordPopScale = useAppStore((s) => s.visuals[s.activeRatio]?.wordPopScale ?? 1.06);
+  const wordPopMode = useAppStore((s) => s.visuals[s.activeRatio]?.wordPopMode || 'bounce');
   const wordPopSpacing = useAppStore((s) => s.visuals[s.activeRatio]?.wordPopSpacing ?? 10);
   const wordSpacing = useAppStore((s) => s.visuals[s.activeRatio]?.wordSpacing ?? 0);
   const setVisual = useAppStore((s) => s.setVisual);
@@ -524,6 +526,46 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
               </button>
             </div>
             <div className="word-sync-spacing-group">
+              <div className="word-size-row">
+                <span className="word-size-label" title="Phóng to toàn bộ mọi từ khi đến nhịp sáng của từ đó">
+                  <i className="fa-solid fa-text-height" style={{ fontSize: '10px', marginRight: '4px' }}></i>
+                  Độ to toàn bộ:
+                </span>
+                <input
+                  id="slider-quick-word-pop-scale"
+                  type="range"
+                  min="1.0"
+                  max="2.5"
+                  step="0.02"
+                  value={wordPopScale}
+                  onChange={(e) => setVisual('wordPopScale', parseFloat(e.target.value))}
+                  style={{ flex: 1 }}
+                />
+                <span className="word-size-val">{wordPopScale.toFixed(2)}x</span>
+              </div>
+              <div className="word-size-row">
+                <span className="word-size-label" title="Chọn giữ nguyên cỡ chữ to hay thu về cỡ cũ khi nhảy sang từ tiếp theo">
+                  Khi nhảy từ:
+                </span>
+                <div className="word-pop-mode-toggle" id="quick-word-pop-mode">
+                  <button
+                    type="button"
+                    className={`word-mode-pill${wordPopMode !== 'hold' ? ' active' : ''}`}
+                    title="Nhảy sang từ mới thì từ cũ thu về cỡ chữ ban đầu"
+                    onClick={() => setVisual('wordPopMode', 'bounce')}
+                  >
+                    Trở về cỡ cũ
+                  </button>
+                  <button
+                    type="button"
+                    className={`word-mode-pill${wordPopMode === 'hold' ? ' active' : ''}`}
+                    title="Nhảy sang từ mới thì từ đã hát vẫn duy trì cỡ chữ to"
+                    onClick={() => setVisual('wordPopMode', 'hold')}
+                  >
+                    Duy trì cỡ to
+                  </button>
+                </div>
+              </div>
               <div className="word-size-row">
                 <span className="word-size-label" title="Đẩy 2 từ bên cạnh xa hơn khi từ đang hát phóng to">
                   <i className="fa-solid fa-arrows-left-right" style={{ fontSize: '10px', marginRight: '4px' }}></i>

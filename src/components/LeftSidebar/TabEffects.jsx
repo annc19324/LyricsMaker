@@ -163,7 +163,7 @@ export default function TabEffects() {
               />
               <SliderRow
                 id="slider-word-pop-scale"
-                label="Độ to từ đang hát (Phóng to khi sáng)"
+                label="Độ to toàn bộ khi sáng (Phóng to)"
                 min={1.0}
                 max={2.5}
                 step={0.02}
@@ -171,6 +171,25 @@ export default function TabEffects() {
                 displayValue={`${(v?.wordPopScale ?? 1.06).toFixed(2)}x`}
                 onChange={(val) => sv('wordPopScale', val)}
               />
+              <div className="form-group" style={{ marginBottom: '8px' }}>
+                <label htmlFor="select-word-pop-mode">Khi nhảy sang từ tiếp theo</label>
+                <div className="word-pop-mode-toggle" id="select-word-pop-mode">
+                  <button
+                    type="button"
+                    className={`word-mode-pill${(v?.wordPopMode || 'bounce') !== 'hold' ? ' active' : ''}`}
+                    onClick={() => sv('wordPopMode', 'bounce')}
+                  >
+                    Trở về cỡ chữ cũ
+                  </button>
+                  <button
+                    type="button"
+                    className={`word-mode-pill${v?.wordPopMode === 'hold' ? ' active' : ''}`}
+                    onClick={() => sv('wordPopMode', 'hold')}
+                  >
+                    Duy trì cỡ chữ to
+                  </button>
+                </div>
+              </div>
               <SliderRow
                 id="slider-word-pop-spacing"
                 label="Giãn 2 bên từ đang hát (Chống sát chữ)"

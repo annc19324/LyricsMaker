@@ -1196,6 +1196,38 @@ input[type="range"]::-webkit-slider-thumb:hover {
   border-top: 1px dashed rgba(99, 102, 241, 0.28);
 }
 
+.word-pop-mode-toggle {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+}
+
+.word-mode-pill {
+  flex: 1;
+  padding: 4px 6px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--color-text-muted);
+  background: rgba(15, 17, 25, 0.7);
+  border: 1px solid var(--color-border);
+  border-radius: 5px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.word-mode-pill:hover {
+  color: #fff;
+  border-color: rgba(99, 102, 241, 0.55);
+}
+
+.word-mode-pill.active {
+  color: #fff;
+  background: rgba(99, 102, 241, 0.35);
+  border-color: var(--color-accent);
+  font-weight: 600;
+}
+
 .timing-row-new:hover {
   background-color: rgba(255, 255, 255, 0.02);
 }

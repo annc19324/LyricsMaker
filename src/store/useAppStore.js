@@ -60,6 +60,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade', // 'glow-fade' | 'spotlight' | 'karaoke-fill'
       wordFadeDuration: 0.28,     // seconds for gentle glow-in on slow songs
       wordPopScale: 1.06,         // gentle lift/scale for the currently singing word
+      wordPopMode: 'bounce',      // 'bounce' (trở về cỡ cũ) | 'hold' (duy trì cỡ to)
       wordPopSpacing: 10,         // extra left/right px gap when active word enlarges
       wordSpacing: 0,             // extra px gap between all words in Word-Sync lines
     },
@@ -87,6 +88,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade',
       wordFadeDuration: 0.28,
       wordPopScale: 1.06,
+      wordPopMode: 'bounce',
       wordPopSpacing: 10,
       wordSpacing: 0,
     },
@@ -114,6 +116,7 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade',
       wordFadeDuration: 0.28,
       wordPopScale: 1.06,
+      wordPopMode: 'bounce',
       wordPopSpacing: 10,
       wordSpacing: 0,
     },
