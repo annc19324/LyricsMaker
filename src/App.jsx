@@ -14,6 +14,11 @@ import { buildLyricsFromRaw, findFirstUnsyncedIndex } from './lib/lyricsParser';
 import { loadFileFromIDB, getAllKeysFromIDB } from './lib/idb';
 import { resetScrollY } from './lib/canvasRenderer';
 import { isPotentiallyAnimatedImage, decodeAnimatedImage, disposeAnimatedImage } from './lib/animatedImage';
+import {
+  ensurePipMediaEntry,
+  disposeAllPipMediaEntries,
+  pauseAllPipVideos,
+} from './lib/pipMediaManager';
 
 import Header from './components/Header';
 import LeftSidebar from './components/LeftSidebar';
@@ -67,6 +72,7 @@ export default function App() {
       mainVideoMaskCanvas: { current: null },
       mainCutoutMeta: { current: { imageKey: '', gifKey: '', videoKey: '' } },
       pipImages: { current: {} },
+      pipMedia: { current: {} },
     };
   }
   const mediaRefs = mediaRefsBox.current;
@@ -225,15 +231,71 @@ export default function App() {
           bgRemoval.runMainBgRemoval({ overrideMediaType: resolvedMainType });
         }
 
+        // Restore PIP images (including animated GIF/WebP) and PIP videos from IndexedDB
         const keys = await getAllKeysFromIDB();
-        const pipKeys = keys.filter(k => k.startsWith('pip_image_'));
-        for (const k of pipKeys) {
-          const pipImg = await loadFileFromIDB(k);
-          if (pipImg) {
-            const img = new Image();
-            img.onload = () => { if (mediaRefs.mediaVersion) mediaRefs.mediaVersion.current++; };
-            img.src = URL.createObjectURL(pipImg);
-            mediaRefs.pipImages.current[k] = img;
+        const pipImageKeys = keys.filter((k) => k.startsWith('pip_image_'));
+        const pipVideoKeys = keys.filter((k) => k.startsWith('pip_video_'));
+        const pipGifPromises = {};
+
+        for (const k of pipImageKeys) {
+          const pipId = k.replace('pip_image_', '');
+          const pipFile = await loadFileFromIDB(k);
+          if (pipFile) {
+            const entry = ensurePipMediaEntry(mediaRefs, pipId);
+            entry.imageFile = pipFile;
+            entry.image.src = URL.createObjectURL(pipFile);
+            st.setPipMediaInfo(pipId, { imageName: pipFile.name, isAnimated: false });
+            if (isPotentiallyAnimatedImage(pipFile)) {
+              const token = ++entry.loadToken;
+              pipGifPromises[pipId] = decodeAnimatedImage(pipFile).then((decoded) => {
+                if (token !== entry.loadToken) {
+                  disposeAnimatedImage(decoded);
+                  return;
+                }
+                if (decoded?.isAnimated) {
+                  disposeAnimatedImage(entry.animated);
+                  entry.animated = decoded;
+                  if (mediaRefs.mediaVersion) mediaRefs.mediaVersion.current++;
+                  useAppStore.getState().setPipMediaInfo(pipId, {
+                    imageName: `${pipFile.name} (GIF động • ${decoded.frameCount} frames • ${decoded.totalDuration.toFixed(1)}s)`,
+                    isAnimated: true,
+                  });
+                }
+              }).catch(() => {});
+            }
+          }
+        }
+
+        for (const k of pipVideoKeys) {
+          const pipId = k.replace('pip_video_', '');
+          const pipVid = await loadFileFromIDB(k);
+          if (pipVid) {
+            const entry = ensurePipMediaEntry(mediaRefs, pipId);
+            const pipCfg = (useAppStore.getState().pips || []).find((p) => p.id === pipId);
+            entry.videoFile = pipVid;
+            entry.video.loop = pipCfg?.mediaLoop !== false;
+            entry.video.src = URL.createObjectURL(pipVid);
+            entry.video.addEventListener('loadedmetadata', () => {
+              const durText = Number.isFinite(entry.video.duration) && entry.video.duration > 0
+                ? ` (${entry.video.duration.toFixed(1)}s)`
+                : '';
+              useAppStore.getState().setPipMediaInfo(pipId, {
+                videoName: `${pipVid.name}${durText}`,
+                hasVideo: true,
+              });
+              try { entry.video.currentTime = 0; } catch { /* ignore */ }
+            }, { once: true });
+            entry.video.load();
+            st.setPipMediaInfo(pipId, { videoName: pipVid.name, hasVideo: true });
+          }
+        }
+
+        // Resume AI background removal for any persisted PIP that has bgRemoveEnabled
+        const currentPips = useAppStore.getState().pips || [];
+        for (const pip of currentPips) {
+          if (pip.bgRemoveEnabled) {
+            if (pipGifPromises[pip.id]) await pipGifPromises[pip.id];
+            bgRemoval.runPipBgRemoval(pip.id);
           }
         }
       } catch (e) {
@@ -285,6 +347,7 @@ export default function App() {
         PlaybackControls._setIsPlaying?.(false);
         if (mediaRefs.bgVideo.current) mediaRefs.bgVideo.current.pause();
         if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
+        pauseAllPipVideos(mediaRefs);
       }
 
       // Highlight active timing row in O(1) — only touch DOM when active index actually changes
@@ -382,6 +445,7 @@ export default function App() {
           PlaybackControls._setIsPlaying?.(false);
           if (mediaRefs.bgVideo.current) mediaRefs.bgVideo.current.pause();
           if (mediaRefs.mainVideo.current) mediaRefs.mainVideo.current.pause();
+          pauseAllPipVideos(mediaRefs);
         }
       }
     };
@@ -393,6 +457,8 @@ export default function App() {
   const handleReset = () => {
     if (!window.confirm('Cài lại toàn bộ thông số mặc định? Dữ liệu hiện tại sẽ bị xóa.')) return;
     bgRemoval.clearMainCutouts('all');
+    bgRemoval.clearAllPipCutouts();
+    disposeAllPipMediaEntries(mediaRefs);
     resetToDefaults();
     mediaRefs.bgMediaType.current = 'default';
     mediaRefs.mainMediaType.current = 'default';

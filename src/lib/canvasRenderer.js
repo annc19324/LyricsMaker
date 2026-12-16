@@ -214,12 +214,13 @@ export function renderFrame(
     drawFireflies(ctx, w, h, curTime, visuals);
   }
 
-  // 5.8 PIPs
+  // 5.8 PIPs (Image / Animated GIF / Video / AI Cutout + Spin / Float / Scale / Beat)
   if (pips && Array.isArray(pips)) {
     pips.forEach((pip) => {
       if (pip.enabled) {
-        const img = media.pipImages?.[`pip_image_${pip.id}`];
-        drawPip(ctx, w, h, curTime, pip, img?.src ? img : null);
+        const pipEntry = media.pipMedia?.[pip.id] || null;
+        const legacyImg = media.pipImages?.[`pip_image_${pip.id}`];
+        drawPip(ctx, w, h, curTime, pip, pipEntry || (legacyImg?.src ? legacyImg : null), audioLevel);
       }
     });
   }
@@ -306,6 +307,52 @@ function drawSongInfo(ctx, w, h, visuals, meta, rules) {
   ctx.restore();
 }
 
+// ── Shared Scale / Pulse / Beat / Heartbeat helper (used by Main Media & PIPs) ─
+export function computeMediaScaleFactor(curTime, cfg, audioLevel = { beat: 0, volume: 0 }) {
+  if (!cfg || !cfg.scaleEnabled) return 1.0;
+
+  let scaleFactor = 1.0;
+  const intensity = (cfg.scaleIntensity !== undefined ? cfg.scaleIntensity : 8) / 100;
+  const speed = cfg.scaleSpeed !== undefined ? cfg.scaleSpeed : 1.0;
+  const sensitivity = cfg.scaleSensitivity !== undefined ? cfg.scaleSensitivity : 1.0;
+  const mode = cfg.scaleMode || 'beat';
+
+  if (mode === 'heartbeat') {
+    const period = 1.0 / (Math.max(0.1, speed) * 1.15);
+    const phase = ((curTime % period) + period) % period;
+    const t = phase / period;
+    const d1 = (t - 0.10) / 0.055;
+    const p1 = Math.exp(-d1 * d1);
+    const d2 = (t - 0.25) / 0.05;
+    const p2 = Math.exp(-d2 * d2) * 0.65;
+    scaleFactor += Math.max(p1, p2) * intensity;
+  } else if (mode === 'pulse') {
+    const raw = (Math.sin(curTime * Math.PI * 2 * speed * 0.8) + 1) / 2;
+    const smoothPulse = raw * raw * (3 - 2 * raw);
+    scaleFactor += smoothPulse * intensity;
+  } else if (mode === 'beat') {
+    const beatVal = audioLevel && audioLevel.beat !== undefined ? audioLevel.beat : 0;
+    if (beatVal > 0) {
+      const softBeat = Math.sin(Math.min(1.0, beatVal * sensitivity) * (Math.PI / 2));
+      scaleFactor += softBeat * intensity;
+    } else {
+      const fb = (Math.sin(curTime * Math.PI * 2 * speed * 0.5) + 1) / 2;
+      scaleFactor += fb * intensity * 0.15;
+    }
+  } else if (mode === 'audio') {
+    const volVal = audioLevel && audioLevel.volume !== undefined ? audioLevel.volume : 0;
+    if (volVal > 0) {
+      const softVol = Math.sin(Math.min(1.0, volVal * sensitivity) * (Math.PI / 2));
+      scaleFactor += softVol * intensity;
+    } else {
+      const fb = (Math.sin(curTime * Math.PI * 2 * speed * 0.5) + 1) / 2;
+      scaleFactor += fb * intensity * 0.15;
+    }
+  }
+
+  return scaleFactor;
+}
+
 // ── Main Media (disc / image / GIF / video) ──────────────────────────────────
 function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 0, volume: 0 }) {
   const mainXPixel = (visuals.mainX / 100) * w;
@@ -319,48 +366,7 @@ function drawMainMedia(ctx, w, h, curTime, visuals, media, audioLevel = { beat: 
     offset.y = floatOffset;
   }
 
-  // ── Phóng to thu nhỏ (Scale / Pulse / Beat / Heartbeat) ──
-  let scaleFactor = 1.0;
-  if (visuals.scaleEnabled) {
-    const intensity = (visuals.scaleIntensity !== undefined ? visuals.scaleIntensity : 8) / 100;
-    const speed = visuals.scaleSpeed !== undefined ? visuals.scaleSpeed : 1.0;
-    const sensitivity = visuals.scaleSensitivity !== undefined ? visuals.scaleSensitivity : 1.0;
-    const mode = visuals.scaleMode || 'beat';
-
-    if (mode === 'heartbeat') {
-      const period = 1.0 / (Math.max(0.1, speed) * 1.15);
-      const phase = ((curTime % period) + period) % period;
-      const t = phase / period;
-      const d1 = (t - 0.10) / 0.055;
-      const p1 = Math.exp(-d1 * d1);
-      const d2 = (t - 0.25) / 0.05;
-      const p2 = Math.exp(-d2 * d2) * 0.65;
-      scaleFactor += Math.max(p1, p2) * intensity;
-    } else if (mode === 'pulse') {
-      const raw = (Math.sin(curTime * Math.PI * 2 * speed * 0.8) + 1) / 2;
-      const smoothPulse = raw * raw * (3 - 2 * raw);
-      scaleFactor += smoothPulse * intensity;
-    } else if (mode === 'beat') {
-      const beatVal = audioLevel && audioLevel.beat !== undefined ? audioLevel.beat : 0;
-      if (beatVal > 0) {
-        const softBeat = Math.sin(Math.min(1.0, beatVal * sensitivity) * (Math.PI / 2));
-        scaleFactor += softBeat * intensity;
-      } else {
-        const fb = (Math.sin(curTime * Math.PI * 2 * speed * 0.5) + 1) / 2;
-        scaleFactor += fb * intensity * 0.15;
-      }
-    } else if (mode === 'audio') {
-      const volVal = audioLevel && audioLevel.volume !== undefined ? audioLevel.volume : 0;
-      if (volVal > 0) {
-        const softVol = Math.sin(Math.min(1.0, volVal * sensitivity) * (Math.PI / 2));
-        scaleFactor += softVol * intensity;
-      } else {
-        const fb = (Math.sin(curTime * Math.PI * 2 * speed * 0.5) + 1) / 2;
-        scaleFactor += fb * intensity * 0.15;
-      }
-    }
-  }
-
+  const scaleFactor = computeMediaScaleFactor(curTime, visuals, audioLevel);
   const size = baseSize * scaleFactor;
   const spinEnabled = visuals.spinEnabled !== false;
   const rotationAngle = spinEnabled ? curTime * 0.72 * (visuals.spinSpeed || 1.0) : 0;
@@ -505,9 +511,27 @@ function drawFireflies(ctx, w, h, curTime, visuals) {
   ctx.restore();
 }
 
-// ── PIP ───────────────────────────────────────────────────────────────────────
-function drawPip(ctx, w, h, curTime, pip, pipImage) {
-  const { startTime = 0, endTime = 0, fadeIn = 0.5, fadeOut = 0.5, x = 50, y = 50, size = 200, shape = 'rectangle', borderRadius = 12 } = pip;
+// ── PIP (Image / Animated GIF / Video / AI Cutout + Spin / Float / Scale / Beat) ─
+function drawPip(ctx, w, h, curTime, pip, pipMediaOrImage, audioLevel = { beat: 0, volume: 0 }) {
+  const {
+    startTime = 0,
+    endTime = 0,
+    fadeIn = 0.5,
+    fadeOut = 0.5,
+    x = 50,
+    y = 50,
+    size = 200,
+    shape = 'rectangle',
+    borderRadius = 12,
+    borderEnabled = true,
+    fullEnabled = false,
+    spinEnabled = false,
+    spinSpeed = 1.0,
+    floatEnabled = false,
+    floatSpeed = 1.0,
+    mediaType = 'image',
+    mediaLoop = true,
+  } = pip;
 
   if (startTime > 0 && curTime < startTime) return;
   if (endTime > 0 && curTime > endTime) return;
@@ -519,54 +543,115 @@ function drawPip(ctx, w, h, curTime, pip, pipImage) {
     opacity = (endTime - curTime) / fadeOut;
   }
   opacity = Math.max(0, Math.min(1, opacity));
-
   if (opacity <= 0) return;
 
   const xPixel = (x / 100) * w;
-  const yPixel = (y / 100) * h;
+  let yPixel = (y / 100) * h;
+
+  if (floatEnabled) {
+    yPixel += Math.sin(curTime * 2.0 * (floatSpeed || 1.0)) * 15;
+  }
+
+  const scaleFactor = computeMediaScaleFactor(curTime, pip, audioLevel);
+  const effSize = size * scaleFactor;
+  const rotationAngle = spinEnabled ? curTime * 0.72 * (spinSpeed || 1.0) : 0;
+
+  // Local media time so a PIP starting at startTime plays its GIF/Video from 0s and auto-loops cleanly
+  const localTime = Math.max(0, curTime - startTime);
+
+  let pipSource = null;
+  if (
+    pipMediaOrImage &&
+    typeof pipMediaOrImage === 'object' &&
+    ('image' in pipMediaOrImage || 'video' in pipMediaOrImage || 'animated' in pipMediaOrImage || 'bgRemove' in pipMediaOrImage)
+  ) {
+    pipSource = resolveDrawableMedia(
+      mediaType || 'image',
+      pipMediaOrImage.image,
+      pipMediaOrImage.video,
+      pipMediaOrImage.animated,
+      localTime,
+      mediaLoop !== false,
+      pipMediaOrImage.bgRemove || null
+    );
+  } else if (pipMediaOrImage) {
+    // Legacy plain HTMLImageElement / ImageBitmap / Canvas
+    const hasDims = (pipMediaOrImage.naturalWidth || pipMediaOrImage.videoWidth || pipMediaOrImage.width || 0) > 0;
+    if (hasDims && (pipMediaOrImage.complete === undefined || pipMediaOrImage.complete)) {
+      pipSource = pipMediaOrImage;
+    }
+  }
+
+  const { sw, sh } = pipSource ? getSourceDimensions(pipSource, effSize, effSize) : { sw: effSize, sh: effSize };
+  const aspectScale = effSize / Math.max(sw, sh);
+  const dw = sw * aspectScale;
+  const dh = sh * aspectScale;
+  const showBorder = borderEnabled !== false;
+  const isFull = fullEnabled === true;
 
   ctx.save();
-  ctx.globalAlpha = opacity;
-
-  const imgW = pipImage && pipImage.naturalWidth ? pipImage.naturalWidth : size;
-  const imgH = pipImage && pipImage.naturalHeight ? pipImage.naturalHeight : size;
-  const scale = size / Math.max(imgW, imgH);
-  const dw = imgW * scale;
-  const dh = imgH * scale;
-
+  ctx.globalAlpha *= opacity;
   ctx.translate(xPixel, yPixel);
-  ctx.beginPath();
-
-  if (shape === 'circle') {
-    ctx.arc(0, 0, Math.min(dw, dh) / 2, 0, Math.PI * 2);
-  } else if (shape === 'square') {
-    const s = Math.min(dw, dh);
-    drawRoundRect(ctx, -s / 2, -s / 2, s, s, borderRadius || 0);
-  } else {
-    drawRoundRect(ctx, -dw / 2, -dh / 2, dw, dh, borderRadius || 0);
+  if (rotationAngle !== 0) {
+    ctx.rotate(rotationAngle);
   }
-  ctx.clip();
 
-  if (pipImage) {
-    if (shape === 'circle' || shape === 'square') {
-      const s = Math.min(dw, dh);
-      drawCover(ctx, pipImage, -s / 2, -s / 2, s, s);
+  const traceShapePath = () => {
+    ctx.beginPath();
+    if (isFull) {
+      drawRoundRect(ctx, -dw / 2, -dh / 2, dw, dh, borderRadius || 0);
+    } else if (shape === 'circle') {
+      ctx.arc(0, 0, effSize / 2, 0, Math.PI * 2);
+    } else if (shape === 'square') {
+      drawRoundRect(ctx, -effSize / 2, -effSize / 2, effSize, effSize, borderRadius || 0);
     } else {
-      ctx.drawImage(pipImage, -dw / 2, -dh / 2, dw, dh);
+      drawRoundRect(ctx, -dw / 2, -dh / 2, dw, dh, borderRadius || 0);
+    }
+  };
+
+  if (isFull) {
+    if (pipSource) {
+      ctx.drawImage(pipSource, -dw / 2, -dh / 2, dw, dh);
+    } else {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.fillRect(-effSize / 2, -effSize / 2, effSize, effSize);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mediaType === 'video' ? 'Chưa có video' : 'Chưa có ảnh', 0, 0);
     }
   } else {
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
-    ctx.fillRect(-dw / 2, -dh / 2, dw, dh);
-    ctx.fillStyle = '#ffffff';
-    ctx.font = '14px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('Chưa có ảnh', 0, 0);
+    ctx.save();
+    traceShapePath();
+    ctx.clip();
+
+    if (pipSource) {
+      if (shape === 'circle' || shape === 'square') {
+        drawCover(ctx, pipSource, -effSize / 2, -effSize / 2, effSize, effSize);
+      } else {
+        ctx.drawImage(pipSource, -dw / 2, -dh / 2, dw, dh);
+      }
+    } else {
+      const pw = (shape === 'circle' || shape === 'square') ? effSize : dw;
+      const ph = (shape === 'circle' || shape === 'square') ? effSize : dh;
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.15)';
+      ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '14px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(mediaType === 'video' ? 'Chưa có video' : 'Chưa có ảnh', 0, 0);
+    }
+    ctx.restore();
   }
 
-  ctx.strokeStyle = 'rgba(255,255,255,0.15)';
-  ctx.lineWidth = 2;
-  ctx.stroke();
+  if (showBorder) {
+    traceShapePath();
+    ctx.strokeStyle = 'rgba(255,255,255,0.18)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
 
   ctx.restore();
 }

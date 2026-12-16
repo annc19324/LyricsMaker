@@ -267,6 +267,8 @@ const useAppStore = create((set, get) => ({
     mpReady: false,
     error: '',
   },
+  pipMediaInfo: {},      // { [pipId]: { imageName, videoName, hasVideo, isAnimated } }
+  pipBgRemoveStates: {}, // { [pipId]: { status, progress, message, hasImageCutout, hasGifCutout, hasVideoCutout, mpReady, error } }
 
   // ---- actions ----
   setMediaInfo(partial) {
@@ -275,6 +277,52 @@ const useAppStore = create((set, get) => ({
 
   setBgRemoveState(partial) {
     set((s) => ({ bgRemoveState: { ...s.bgRemoveState, ...partial } }));
+  },
+
+  setPipMediaInfo(pipId, partial) {
+    set((s) => ({
+      pipMediaInfo: {
+        ...s.pipMediaInfo,
+        [pipId]: {
+          imageName: 'Chưa có ảnh/GIF',
+          videoName: 'Chưa có video PIP',
+          hasVideo: false,
+          isAnimated: false,
+          ...(s.pipMediaInfo[pipId] || {}),
+          ...partial,
+        },
+      },
+    }));
+  },
+
+  setPipBgRemoveState(pipId, partial) {
+    set((s) => ({
+      pipBgRemoveStates: {
+        ...s.pipBgRemoveStates,
+        [pipId]: {
+          status: 'idle',
+          progress: 0,
+          message: '',
+          hasImageCutout: false,
+          hasGifCutout: false,
+          hasVideoCutout: false,
+          mpReady: false,
+          error: '',
+          ...(s.pipBgRemoveStates[pipId] || {}),
+          ...partial,
+        },
+      },
+    }));
+  },
+
+  clearPipRuntimeState(pipId) {
+    set((s) => {
+      const nextInfo = { ...s.pipMediaInfo };
+      const nextBg = { ...s.pipBgRemoveStates };
+      delete nextInfo[pipId];
+      delete nextBg[pipId];
+      return { pipMediaInfo: nextInfo, pipBgRemoveStates: nextBg };
+    });
   },
 
   set(partial) {
@@ -538,7 +586,14 @@ const useAppStore = create((set, get) => ({
     if (globalPersistTimer) { clearTimeout(globalPersistTimer); globalPersistTimer = null; }
     if (visualsPersistTimer) { clearTimeout(visualsPersistTimer); visualsPersistTimer = null; }
     localStorage.clear();
-    set({ ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)), lyrics: [], syncCursorIndex: 0, syncWordIndex: 0 });
+    set({
+      ...JSON.parse(JSON.stringify(DEFAULT_SETTINGS)),
+      lyrics: [],
+      syncCursorIndex: 0,
+      syncWordIndex: 0,
+      pipMediaInfo: {},
+      pipBgRemoveStates: {},
+    });
   },
 
   getActiveVisuals() {

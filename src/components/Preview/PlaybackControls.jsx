@@ -6,6 +6,7 @@ import { useState, useCallback, useEffect } from 'react';
 import useAppStore from '../../store/useAppStore';
 import { formatTime } from '../../lib/lyricsParser';
 import { resetScrollY } from '../../lib/canvasRenderer';
+import { pauseAllPipVideos } from '../../lib/pipMediaManager';
 
 export default function PlaybackControls({ audioRef, initAudioContext, onMarkTiming, mediaRefs }) {
   const volume = useAppStore((s) => s.volume);
@@ -70,6 +71,7 @@ export default function PlaybackControls({ audioRef, initAudioContext, onMarkTim
       setIsPlaying(false);
       if (mediaRefs?.bgVideo?.current) mediaRefs.bgVideo.current.pause();
       if (mediaRefs?.mainVideo?.current) mediaRefs.mainVideo.current.pause();
+      pauseAllPipVideos(mediaRefs);
     }
   };
 

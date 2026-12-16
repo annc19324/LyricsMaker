@@ -2,15 +2,16 @@
  * components/LeftSidebar/TabMedia.jsx
  * Song info + audio + background + main media (image / animated GIF / video) upload.
  */
-import { useState, useEffect } from 'react';
 import useAppStore from '../../store/useAppStore';
 import FileUploadZone from '../ui/FileUploadZone';
 import SliderRow from '../ui/SliderRow';
 import ToggleRow from '../ui/ToggleRow';
+import PipCard from './PipCard';
 import { showToast } from '../ui/Toast';
-import { saveFileToIDB, loadFileFromIDB, removeFileFromIDB, getAllKeysFromIDB } from '../../lib/idb';
+import { saveFileToIDB, removeFileFromIDB } from '../../lib/idb';
 import { isPotentiallyAnimatedImage, decodeAnimatedImage, disposeAnimatedImage } from '../../lib/animatedImage';
 import { resolveEffectiveAiMode, estimateVideoObjectFrames } from '../../lib/aiBgRemover';
+import { createNewPipConfig, disposePipMediaEntry } from '../../lib/pipMediaManager';
 
 function revokeBlobUrl(url) {
   if (url && typeof url === 'string' && url.startsWith('blob:')) {
@@ -46,39 +47,16 @@ export default function TabMedia({ mediaRefs, loadAudioFile, bgRemoval }) {
   const setVisuals = useAppStore((s) => s.setVisuals);
   const set = useAppStore((s) => s.set);
 
-  const [pipNames, setPipNames] = useState({});
-
   const pips = useAppStore((s) => s.pips);
   const addPip = useAppStore((s) => s.addPip);
-  const updatePip = useAppStore((s) => s.updatePip);
   const removePip = useAppStore((s) => s.removePip);
+  const clearPipRuntimeState = useAppStore((s) => s.clearPipRuntimeState);
 
   const bgTab = bgMediaType === 'video' ? 'video' : 'image';
   const mainTab = mainMediaType === 'video' ? 'video' : 'image';
   const currentMainKind = mainTab === 'video' ? 'video' : (mediaInfo.mainIsAnimated ? 'gif' : 'image');
   const effectiveAiMode = resolveEffectiveAiMode(mainBgRemoveMode, currentMainKind);
   const isBgRemoveBusy = bgRemoveState.status === 'loading' || bgRemoveState.status === 'processing';
-
-  // Load PIP filenames from IndexedDB on mount
-  useEffect(() => {
-    const restorePipLabels = async () => {
-      try {
-        const keys = await getAllKeysFromIDB();
-        const pipKeys = keys.filter((k) => k.startsWith('pip_image_'));
-        const newPipNames = {};
-        for (const k of pipKeys) {
-          const pipImg = await loadFileFromIDB(k);
-          if (pipImg) {
-            newPipNames[k.replace('pip_image_', '')] = pipImg.name;
-          }
-        }
-        setPipNames(newPipNames);
-      } catch (e) {
-        console.warn('TabMedia PIP label restore failed:', e);
-      }
-    };
-    restorePipLabels();
-  }, []);
 
   const handleAudio = (file) => {
     setMediaInfo({ audio: file.name });
@@ -451,36 +429,18 @@ export default function TabMedia({ mediaRefs, loadAudioFile, bgRemoval }) {
     showToast('Đã tối ưu hiển thị tách nền (hiện đầy đủ, tắt viền & quay).', 'info', 2600);
   };
 
-  const handlePipImage = (file, pipId) => {
-    setPipNames((prev) => ({ ...prev, [pipId]: file.name }));
-    const url = URL.createObjectURL(file);
-    if (mediaRefs && mediaRefs.pipImages) {
-      if (!mediaRefs.pipImages.current[`pip_image_${pipId}`]) {
-        const img = new Image();
-        img.onload = () => { if (mediaRefs.mediaVersion) mediaRefs.mediaVersion.current++; };
-        mediaRefs.pipImages.current[`pip_image_${pipId}`] = img;
-      }
-      mediaRefs.pipImages.current[`pip_image_${pipId}`].src = url;
-    }
-    saveFileToIDB(`pip_image_${pipId}`, file).catch(() => {});
-    updatePip(pipId, { enabled: true });
-  };
-
   const handleRemovePip = (pipId) => {
+    bgRemoval?.cancelPipBgRemoval(pipId);
+    bgRemoval?.clearPipCutouts(pipId, 'all');
+    disposePipMediaEntry(mediaRefs, pipId);
     removePip(pipId);
+    clearPipRuntimeState(pipId);
     removeFileFromIDB(`pip_image_${pipId}`).catch(() => {});
-    setPipNames((prev) => { const n = { ...prev }; delete n[pipId]; return n; });
-    if (mediaRefs && mediaRefs.pipImages) {
-      delete mediaRefs.pipImages.current[`pip_image_${pipId}`];
-    }
+    removeFileFromIDB(`pip_video_${pipId}`).catch(() => {});
   };
 
   const handleAddPip = () => {
-    const id = Date.now().toString();
-    addPip({
-      id, enabled: true, x: 50, y: 50, size: 200, shape: 'rectangle',
-      borderRadius: 12, startTime: 0, endTime: 0, fadeIn: 0.5, fadeOut: 0.5
-    });
+    addPip(createNewPipConfig(Date.now().toString()));
   };
 
   return (
@@ -803,95 +763,30 @@ export default function TabMedia({ mediaRefs, loadAudioFile, bgRemoval }) {
         </div>
       </div>
 
-      {/* PIP Media */}
+      {/* PIP Media (Full parity with Main Media: Image / GIF / Video, AI BG Removal, Spin, Float, Beat/Pulse) */}
       <div className="panel-section">
         <h3>
-          <i className="fa-solid fa-clone"></i> Ảnh Thu Nhỏ (PIP)
+          <i className="fa-solid fa-clone"></i> Ảnh / GIF / Video Thu Nhỏ (PIP)
           <button className="btn btn-primary btn-small" style={{ float: 'right', padding: '2px 8px', fontSize: '12px' }} onClick={handleAddPip}>
             <i className="fa-solid fa-plus"></i> Thêm PIP
           </button>
         </h3>
 
         {pips.map((pip, index) => (
-          <div key={pip.id} style={{ border: '1px solid var(--border-color)', borderRadius: '8px', padding: '12px', marginTop: '15px', position: 'relative' }}>
-            <h4 style={{ margin: '0 0 10px 0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-              <span>PIP #{index + 1}</span>
-              <button className="btn btn-small btn-secondary" style={{ color: '#ff4d4f' }} onClick={() => handleRemovePip(pip.id)}>
-                <i className="fa-solid fa-trash"></i>
-              </button>
-            </h4>
-
-            <FileUploadZone id={`upload-pip-${pip.id}`} accept="image/*" icon="fa-image"
-              label="Chọn Ảnh PIP" fileInfo={pipNames[pip.id] || 'Chưa có ảnh'} onFile={(file) => handlePipImage(file, pip.id)} />
-
-            <div style={{ marginTop: '15px' }}>
-              <ToggleRow id={`toggle-pip-${pip.id}`} label="Bật hiển thị PIP"
-                checked={pip.enabled === true} onChange={(c) => updatePip(pip.id, { enabled: c })} />
-            </div>
-
-            {pip.enabled && (
-              <>
-                <div className="form-grid mt-2">
-                  <SliderRow id={`slider-pip-x-${pip.id}`} label="Vị trí X" min={0} max={100} step={0.1}
-                    value={pip.x ?? 80} displayValue={`${pip.x ?? 80}%`}
-                    onChange={(val) => updatePip(pip.id, { x: val })} />
-                  <SliderRow id={`slider-pip-y-${pip.id}`} label="Vị trí Y" min={0} max={100} step={0.1}
-                    value={pip.y ?? 80} displayValue={`${pip.y ?? 80}%`}
-                    onChange={(val) => updatePip(pip.id, { y: val })} />
-                </div>
-
-                <SliderRow id={`slider-pip-size-${pip.id}`} label="Kích thước" min={20} max={800} step={5}
-                  value={pip.size ?? 200} displayValue={`${pip.size ?? 200}px`}
-                  onChange={(val) => updatePip(pip.id, { size: val })} />
-
-                <div className="form-group">
-                  <label>Hình dáng (Cắt ảnh)</label>
-                  <select
-                    value={pip.shape || 'rectangle'}
-                    onChange={(e) => updatePip(pip.id, { shape: e.target.value })}
-                  >
-                    <option value="rectangle">Chữ nhật (Mặc định)</option>
-                    <option value="square">Hình vuông 1:1</option>
-                    <option value="circle">Hình tròn</option>
-                  </select>
-                </div>
-
-                {pip.shape !== 'circle' && (
-                  <SliderRow id={`slider-pip-radius-${pip.id}`} label="Độ bo góc" min={0} max={100}
-                    value={pip.borderRadius ?? 12} displayValue={`${pip.borderRadius ?? 12}px`}
-                    onChange={(val) => updatePip(pip.id, { borderRadius: val })} />
-                )}
-
-                <h4 style={{ marginTop: '15px', color: 'var(--color-primary)', fontSize: '13px' }}>Thời gian hiển thị</h4>
-                <div className="form-grid">
-                  <div className="form-group">
-                    <label>Bắt đầu (s)</label>
-                    <input type="number" step="0.5" value={pip.startTime ?? 0}
-                      onChange={(e) => updatePip(pip.id, { startTime: parseFloat(e.target.value) || 0 })} />
-                  </div>
-                  <div className="form-group">
-                    <label>Kết thúc (s) - 0 là luôn hiện</label>
-                    <input type="number" step="0.5" value={pip.endTime ?? 0}
-                      onChange={(e) => updatePip(pip.id, { endTime: parseFloat(e.target.value) || 0 })} />
-                  </div>
-                </div>
-
-                <div className="form-grid">
-                  <SliderRow id={`slider-pip-fadein-${pip.id}`} label="Hiện dần (s)" min={0} max={5} step={0.1}
-                    value={pip.fadeIn ?? 0.5} displayValue={`${pip.fadeIn ?? 0.5}s`}
-                    onChange={(val) => updatePip(pip.id, { fadeIn: val })} />
-                  <SliderRow id={`slider-pip-fadeout-${pip.id}`} label="Mờ dần (s)" min={0} max={5} step={0.1}
-                    value={pip.fadeOut ?? 0.5} displayValue={`${pip.fadeOut ?? 0.5}s`}
-                    onChange={(val) => updatePip(pip.id, { fadeOut: val })} />
-                </div>
-              </>
-            )}
-          </div>
+          <PipCard
+            key={pip.id}
+            pip={pip}
+            index={index}
+            mediaRefs={mediaRefs}
+            loadAudioFile={loadAudioFile}
+            bgRemoval={bgRemoval}
+            onRemove={handleRemovePip}
+          />
         ))}
 
         {pips.length === 0 && (
           <p style={{ fontSize: '13px', color: 'var(--text-muted)', textAlign: 'center', marginTop: '15px' }}>
-            Chưa có PIP nào. Bấm &quot;Thêm PIP&quot; để tạo.
+            Chưa có PIP nào. Bấm &quot;Thêm PIP&quot; để tạo (hỗ trợ Ảnh, GIF, Video, tách nền AI &amp; hiệu ứng giống Ảnh Chính).
           </p>
         )}
       </div>

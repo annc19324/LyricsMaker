@@ -11,6 +11,7 @@ import useAppStore from '../store/useAppStore';
 import { renderFrame, resetScrollY } from '../lib/canvasRenderer';
 import { ensureVideoReady, seekVideoForExport } from '../lib/videoSync';
 import { resolveEffectiveAiMode, initMediaPipeSegmenter, segmentFrameWithMediaPipe } from '../lib/aiBgRemover';
+import { isPipVisibleAtTime, getPipLocalTime } from '../lib/pipMediaManager';
 import { showToast } from '../components/ui/Toast';
 
 /**
@@ -294,12 +295,70 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         mainVideoEffectiveMode === 'person' &&
         Boolean(mediaRefs.mainVideo.current?.src);
 
+      // Inspect PIP videos & PIP real-time MediaPipe needs before frame loop
+      const pipEntriesMap = mediaRefs.pipMedia?.current || {};
+      const enabledPips = (state.pips || []).filter((p) => p.enabled);
+      const pipExportInfos = enabledPips.map((pip) => {
+        const entry = pipEntriesMap[pip.id] || null;
+        const pType = pip.mediaType || 'image';
+        const pBgRemove = pip.bgRemoveEnabled === true;
+        const pVidEffMode = resolveEffectiveAiMode(pip.bgRemoveMode, 'video');
+        const usePreprocessedPipCutout =
+          pType === 'video' &&
+          pBgRemove &&
+          pVidEffMode === 'object' &&
+          Boolean(entry?.cutoutVideo?.isAnimated);
+        const useRealtimePipPersonAI =
+          pType === 'video' &&
+          pBgRemove &&
+          pVidEffMode === 'person' &&
+          Boolean(entry?.video?.src);
+        return {
+          pip,
+          entry,
+          pType,
+          pBgRemove,
+          pVidEffMode,
+          usePreprocessedPipCutout,
+          useRealtimePipPersonAI,
+          maskCanvas: null,
+        };
+      });
+
+      const needsAnyRealtimePersonAI =
+        useRealtimeVideoPersonAI || pipExportInfos.some((info) => info.useRealtimePipPersonAI);
+
       let exportMaskCanvas = null;
-      if (useRealtimeVideoPersonAI) {
+      if (needsAnyRealtimePersonAI) {
         setExportDesc('Đang chuẩn bị model AI tách nền cho video...');
         await initMediaPipeSegmenter();
-        exportMaskCanvas = document.createElement('canvas');
+        if (useRealtimeVideoPersonAI) {
+          exportMaskCanvas = document.createElement('canvas');
+        }
+        for (const info of pipExportInfos) {
+          if (info.useRealtimePipPersonAI) {
+            info.maskCanvas = document.createElement('canvas');
+          }
+        }
         setExportDesc(`Đang render ${exportWidth}×${exportHeight} (${fps} FPS) kèm AI tách nền...`);
+      }
+
+      const pipExportMediaMap = {};
+      for (const info of pipExportInfos) {
+        if (!info.entry) continue;
+        pipExportMediaMap[info.pip.id] = {
+          image: info.entry.image,
+          animated: info.entry.animated || null,
+          video: info.entry.video,
+          bgRemove: info.pBgRemove ? {
+            enabled: true,
+            effectiveMode: info.pVidEffMode,
+            cutoutImage: info.entry.cutoutImage || null,
+            cutoutGif: info.entry.cutoutGif || null,
+            cutoutVideo: info.entry.cutoutVideo || null,
+            videoMaskCanvas: info.maskCanvas,
+          } : null,
+        };
       }
 
       const media = {
@@ -322,6 +381,7 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
           videoMaskCanvas: exportMaskCanvas,
         } : null,
         pipImages: mediaRefs.pipImages.current,
+        pipMedia: pipExportMediaMap,
       };
 
       // Pause active videos and ensure metadata is loaded before frame-by-frame seek
@@ -333,6 +393,12 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
       if (mainMediaType === 'video' && media.mainVideo?.src && !usePreprocessedVideoCutout) {
         media.mainVideo.pause();
         readyPromises.push(ensureVideoReady(media.mainVideo));
+      }
+      for (const info of pipExportInfos) {
+        if (info.pType === 'video' && info.entry?.video?.src && !info.usePreprocessedPipCutout) {
+          info.entry.video.pause();
+          readyPromises.push(ensureVideoReady(info.entry.video));
+        }
       }
       if (readyPromises.length > 0) {
         await Promise.all(readyPromises);
@@ -427,6 +493,17 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
         if (media.mainMediaType === 'video' && media.mainVideo?.src && !usePreprocessedVideoCutout) {
           seekTasks.push(seekVideoForExport(media.mainVideo, t, media.mainMediaLoop));
         }
+        for (const info of pipExportInfos) {
+          if (
+            info.pType === 'video' &&
+            info.entry?.video?.src &&
+            !info.usePreprocessedPipCutout &&
+            isPipVisibleAtTime(info.pip, t)
+          ) {
+            const pipLocalT = getPipLocalTime(info.pip, t);
+            seekTasks.push(seekVideoForExport(info.entry.video, pipLocalT, info.pip.mediaLoop !== false));
+          }
+        }
         if (seekTasks.length > 0) {
           await Promise.all(seekTasks);
         }
@@ -436,6 +513,19 @@ export function useExport(canvasRef, audioRef, mediaRefs, speakerGainRef, audioC
             threshold: state.mainBgRemoveThreshold ?? 0.5,
             softness: state.mainBgRemoveSoftness ?? 2,
           });
+        }
+        for (const info of pipExportInfos) {
+          if (
+            info.useRealtimePipPersonAI &&
+            info.maskCanvas &&
+            info.entry?.video?.readyState >= 2 &&
+            isPipVisibleAtTime(info.pip, t)
+          ) {
+            segmentFrameWithMediaPipe(info.entry.video, info.maskCanvas, {
+              threshold: info.pip.bgRemoveThreshold ?? 0.5,
+              softness: info.pip.bgRemoveSoftness ?? 2,
+            });
+          }
         }
 
         const currentAudioLevel = precomputedAudioLevels[frame] || { beat: 0, volume: 0 };

@@ -7,6 +7,7 @@ import useAppStore from '../store/useAppStore';
 import { renderFrame, initFogParticles, initFireflyParticles, resetScrollY } from '../lib/canvasRenderer';
 import { syncVideoForPreview } from '../lib/videoSync';
 import { resolveEffectiveAiMode, isMediaPipeReady, segmentFrameWithMediaPipe } from '../lib/aiBgRemover';
+import { isPipVisibleAtTime, getPipLocalTime } from '../lib/pipMediaManager';
 
 export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
   const rafRef = useRef(null);
@@ -156,6 +157,99 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
           lastVideoMaskSig = '';
         }
 
+        // ── Sync PIP videos + real-time MediaPipe segmentation per PIP ─────────
+        const pipRenderMedia = {};
+        const pipEntriesMap = mediaRefs.pipMedia?.current || {};
+        const pipsList = state.pips || [];
+        const activePipIdSet = new Set();
+        let pipSigParts = '';
+
+        for (let pi = 0; pi < pipsList.length; pi++) {
+          const pip = pipsList[pi];
+          activePipIdSet.add(pip.id);
+          const entry = pipEntriesMap[pip.id];
+          if (!entry) continue;
+
+          const visible = isPipVisibleAtTime(pip, curTime);
+          const pType = pip.mediaType || 'image';
+          const pLoop = pip.mediaLoop !== false;
+          const pBgRemove = pip.bgRemoveEnabled === true;
+          const pVidEffMode = resolveEffectiveAiMode(pip.bgRemoveMode, 'video');
+          const usePreprocessedPipVidCutout =
+            pType === 'video' &&
+            pBgRemove &&
+            pVidEffMode === 'object' &&
+            Boolean(entry.cutoutVideo?.isAnimated);
+
+          if (visible && pType === 'video' && entry.video?.src && !usePreprocessedPipVidCutout) {
+            const localT = getPipLocalTime(pip, curTime);
+            syncVideoForPreview(entry.video, localT, isAudioPlaying, pLoop);
+          } else if (entry.video && !entry.video.paused) {
+            entry.video.pause();
+          }
+
+          let pipActiveMask = null;
+          if (
+            visible &&
+            pType === 'video' &&
+            pBgRemove &&
+            pVidEffMode === 'person' &&
+            entry.video?.src &&
+            entry.video.readyState >= 2 &&
+            isMediaPipeReady()
+          ) {
+            const pThresh = pip.bgRemoveThreshold ?? 0.5;
+            const pSoft = pip.bgRemoveSoftness ?? 2;
+            const pSig = `${entry.video.src}|${entry.video.currentTime.toFixed(3)}|${pThresh}|${pSoft}`;
+            if (!entry.videoMaskCanvas) {
+              entry.videoMaskCanvas = document.createElement('canvas');
+            }
+            if (pSig !== entry.lastVideoMaskSig || entry.videoMaskCanvas.width === 0) {
+              const segmented = segmentFrameWithMediaPipe(entry.video, entry.videoMaskCanvas, {
+                threshold: pThresh,
+                softness: pSoft,
+              });
+              if (segmented) {
+                entry.lastVideoMaskSig = pSig;
+              }
+            }
+            if (entry.videoMaskCanvas.width > 0) {
+              pipActiveMask = entry.videoMaskCanvas;
+            }
+          } else if (entry.lastVideoMaskSig) {
+            entry.lastVideoMaskSig = '';
+          }
+
+          pipRenderMedia[pip.id] = {
+            image: entry.image,
+            animated: entry.animated || null,
+            video: entry.video,
+            bgRemove: pBgRemove ? {
+              enabled: true,
+              effectiveMode: pVidEffMode,
+              cutoutImage: entry.cutoutImage || null,
+              cutoutGif: entry.cutoutGif || null,
+              cutoutVideo: entry.cutoutVideo || null,
+              videoMaskCanvas: pipActiveMask,
+            } : null,
+          };
+
+          if (visible) {
+            const pReady = pType === 'video'
+              ? (entry.video?.readyState || 0)
+              : (entry.image?.complete ? 1 : 0);
+            const pVidTime = pType === 'video' ? (entry.video?.currentTime || 0).toFixed(3) : '0';
+            pipSigParts += `${pip.id}:${pType}:${pReady}:${pVidTime}:${entry.image?.src || ''}:${entry.video?.src || ''}:${entry.animated ? 1 : 0}:${entry.cutoutImage ? 1 : 0}:${entry.cutoutGif ? 1 : 0}:${entry.cutoutVideo ? 1 : 0}:${entry.lastVideoMaskSig}|`;
+          }
+        }
+
+        // Pause any orphaned PIP video elements
+        for (const [id, entry] of Object.entries(pipEntriesMap)) {
+          if (!activePipIdSet.has(id) && entry?.video && !entry.video.paused) {
+            entry.video.pause();
+          }
+        }
+
         const audioLevel = getAudioData ? getAudioData() : { beat: 0, volume: 0 };
 
         // Skip redundant canvas repaints while paused & nothing changed (0% CPU/GPU when idle!)
@@ -209,7 +303,8 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
             lastIdleState.mediaRev === mediaRev &&
             lastIdleState.cw === canvas.width &&
             lastIdleState.ch === canvas.height &&
-            lastIdleState.pipCount === Object.keys(mediaRefs.pipImages.current || {}).length;
+            lastIdleState.pipCount === Object.keys(mediaRefs.pipImages.current || {}).length &&
+            lastIdleState.pipSig === pipSigParts;
 
           if (sameAsLast) {
             rafRef.current = requestAnimationFrame(tick);
@@ -249,6 +344,7 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
             cw: canvas.width,
             ch: canvas.height,
             pipCount: Object.keys(mediaRefs.pipImages.current || {}).length,
+            pipSig: pipSigParts,
           };
         } else {
           lastIdleState = null;
@@ -282,6 +378,7 @@ export function useCanvas(canvasRef, audioRef, mediaRefs, getAudioData) {
               videoMaskCanvas: activeVideoMaskCanvas,
             } : null,
             pipImages: mediaRefs.pipImages.current,
+            pipMedia: pipRenderMedia,
           },
           state.highlightRules,
           getAudioDuration(),
