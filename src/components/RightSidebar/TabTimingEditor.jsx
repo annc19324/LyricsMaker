@@ -290,6 +290,9 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
   const updateLyrics = useAppStore((s) => s.updateLyrics);
   const syncMode = useAppStore((s) => s.syncMode);
   const karaokeCursorState = useAppStore((s) => s.karaokeCursorState);
+  const wordPopSpacing = useAppStore((s) => s.visuals[s.activeRatio]?.wordPopSpacing ?? 10);
+  const wordSpacing = useAppStore((s) => s.visuals[s.activeRatio]?.wordSpacing ?? 0);
+  const setVisual = useAppStore((s) => s.setVisual);
   const set = useAppStore((s) => s.set);
 
   // Scroll active row into view only when genuinely outside container viewport
@@ -519,6 +522,42 @@ export default function TabTimingEditor({ audioRef, initAudioContext }) {
               <button type="button" id="btn-word-clear-line" className="btn btn-secondary btn-small" onClick={handleClearLineWords}>
                 <i className="fa-solid fa-eraser"></i> Xóa từ
               </button>
+            </div>
+            <div className="word-sync-spacing-group">
+              <div className="word-size-row">
+                <span className="word-size-label" title="Đẩy 2 từ bên cạnh xa hơn khi từ đang hát phóng to">
+                  <i className="fa-solid fa-arrows-left-right" style={{ fontSize: '10px', marginRight: '4px' }}></i>
+                  Giãn 2 bên khi sáng:
+                </span>
+                <input
+                  id="slider-quick-word-pop-spacing"
+                  type="range"
+                  min="0"
+                  max="80"
+                  step="1"
+                  value={wordPopSpacing}
+                  onChange={(e) => setVisual('wordPopSpacing', parseInt(e.target.value, 10))}
+                  style={{ flex: 1 }}
+                />
+                <span className="word-size-val">{wordPopSpacing}px</span>
+              </div>
+              <div className="word-size-row">
+                <span className="word-size-label" title="Khoảng cách chung giữa tất cả các từ trong câu">
+                  <i className="fa-solid fa-text-width" style={{ fontSize: '10px', marginRight: '4px' }}></i>
+                  Khoảng cách các từ:
+                </span>
+                <input
+                  id="slider-quick-word-spacing"
+                  type="range"
+                  min="0"
+                  max="50"
+                  step="1"
+                  value={wordSpacing}
+                  onChange={(e) => setVisual('wordSpacing', parseInt(e.target.value, 10))}
+                  style={{ flex: 1 }}
+                />
+                <span className="word-size-val">{wordSpacing}px</span>
+              </div>
             </div>
           </div>
         )}

@@ -1138,6 +1138,8 @@ function drawWordSyncedBlock({
   const fadeDur = Math.max(0.04, visuals.wordFadeDuration ?? 0.28);
   const popScale = Math.max(1.0, Math.min(2.5, visuals.wordPopScale ?? 1.06));
   const popDelta = popScale - 1.0;
+  const wordPopSpacing = Math.max(0, Math.min(80, visuals.wordPopSpacing ?? 10));
+  const wordSpacing = Math.max(0, Math.min(50, visuals.wordSpacing ?? 0));
 
   // Step 1: Tokenize all sub-lines in block order so wordIndex matches extractBlockWords 1:1
   const rawLines = [];
@@ -1227,19 +1229,40 @@ function drawWordSyncedBlock({
     wordStates[wi] = { reached: true, fadeIn, spot, wProg, activeEmphasis, livePopScale };
   }
 
-  // Step 3: Compute dynamic line widths using livePopScale so large active words never overlap neighbors
+  // Step 3: Compute dynamic line widths using livePopScale + wordPopSpacing + wordSpacing so active/enlarged words never crowd neighbors
   const lineLayouts = rawLines.map(({ subLineY, items }) => {
+    let firstWordPos = -1;
+    let lastWordPos = -1;
+    for (let idx = 0; idx < items.length; idx++) {
+      if (!items[idx].isWhitespace) {
+        if (firstWordPos === -1) firstWordPos = idx;
+        lastWordPos = idx;
+      }
+    }
+
     let totalW = 0;
-    const laidOutItems = items.map((it) => {
-      const liveScale = it.isWhitespace ? 1 : (wordStates[it.wordIndex]?.livePopScale || 1);
-      const slotWidth = it.baseWidth * liveScale;
+    const laidOutItems = items.map((it, idx) => {
+      if (it.isWhitespace) {
+        const isInterWord = idx > firstWordPos && idx < lastWordPos;
+        const slotWidth = it.baseWidth + (isInterWord ? wordSpacing : 0);
+        totalW += slotWidth;
+        return { ...it, liveScale: 1, scaledW: slotWidth, padLeft: 0, padRight: 0, slotWidth };
+      }
+      const ws = wordStates[it.wordIndex];
+      const liveScale = ws?.livePopScale || 1;
+      const activeEmp = ws?.activeEmphasis || 0;
+      const activePad = activeEmp * wordPopSpacing;
+      const padLeft = idx > firstWordPos ? activePad : 0;
+      const padRight = idx < lastWordPos ? activePad : 0;
+      const scaledW = it.baseWidth * liveScale;
+      const slotWidth = padLeft + scaledW + padRight;
       totalW += slotWidth;
-      return { ...it, liveScale, slotWidth };
+      return { ...it, liveScale, scaledW, padLeft, padRight, slotWidth };
     });
     let startX = textX;
     if (visuals.lyricAlign === 'center') startX = textX - totalW / 2;
     else if (visuals.lyricAlign === 'right') startX = textX - totalW;
-    if (!isScrolling && popDelta === 0) startX = Math.round(startX);
+    if (!isScrolling && popDelta === 0 && wordPopSpacing === 0) startX = Math.round(startX);
     return { subLineY, startX, items: laidOutItems };
   });
 
@@ -1253,9 +1276,9 @@ function drawWordSyncedBlock({
     ctx.globalAlpha *= alpha;
     ctx.font = item.font;
 
-    // Anchor horizontally at slot center so word expands evenly into its dynamically reserved slotWidth
-    const drawX = slotX + (item.slotWidth - item.baseWidth) / 2;
-    const cx = slotX + item.slotWidth / 2;
+    // Anchor horizontally at scaled box center inside [slotX + padLeft, slotX + padLeft + scaledW]
+    const cx = slotX + item.padLeft + item.scaledW / 2;
+    const drawX = cx - item.baseWidth / 2;
     const cy = y - activeFontSize * item.sizeMul * 0.35;
     if (scaleMul !== 1 || liftY !== 0) {
       ctx.translate(cx, cy + liftY);
@@ -1341,8 +1364,8 @@ function drawWordSyncedBlock({
         if (wProg >= 0.999) {
           drawWordStyled(item, slotX, subLineY, activeColor, 1, rawGlow > 0 ? scaledGlow : 0, sc, liftY, true);
         } else if (wProg > 0) {
-          const drawX = slotX + (item.slotWidth - item.baseWidth) / 2;
-          const cx = slotX + item.slotWidth / 2;
+          const cx = slotX + item.padLeft + item.scaledW / 2;
+          const drawX = cx - item.baseWidth / 2;
           const cy = subLineY - wordFontH * 0.35;
           const padX = Math.max(16, Math.ceil(wordFontH * 0.45));
           const padTop = Math.max(32, Math.ceil(wordFontH * 1.55));

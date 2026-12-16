@@ -60,6 +60,8 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade', // 'glow-fade' | 'spotlight' | 'karaoke-fill'
       wordFadeDuration: 0.28,     // seconds for gentle glow-in on slow songs
       wordPopScale: 1.06,         // gentle lift/scale for the currently singing word
+      wordPopSpacing: 10,         // extra left/right px gap when active word enlarges
+      wordSpacing: 0,             // extra px gap between all words in Word-Sync lines
     },
     '9:16': {
       bgBlur: 0, lineSpacing: 1.5, subLineSpacing: 1.2, bgFloatEnabled: false, bgFloatSpeed: 1.0, karaokeEnabled: true, transitionEnabled: true,
@@ -85,6 +87,8 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade',
       wordFadeDuration: 0.28,
       wordPopScale: 1.06,
+      wordPopSpacing: 10,
+      wordSpacing: 0,
     },
     '1:1': {
       bgBlur: 0, lineSpacing: 1.5, subLineSpacing: 1.2, bgFloatEnabled: false, bgFloatSpeed: 1.0, karaokeEnabled: true, transitionEnabled: true,
@@ -110,6 +114,8 @@ Thử ngay nút xuất video trực tiếp cực kì tiện lợi
       wordSyncStyle: 'glow-fade',
       wordFadeDuration: 0.28,
       wordPopScale: 1.06,
+      wordPopSpacing: 10,
+      wordSpacing: 0,
     },
   },
   highlightRules: [{ pattern: '[', close: ']', color: '#f59e0b' }],

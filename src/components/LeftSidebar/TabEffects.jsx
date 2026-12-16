@@ -171,6 +171,26 @@ export default function TabEffects() {
                 displayValue={`${(v?.wordPopScale ?? 1.06).toFixed(2)}x`}
                 onChange={(val) => sv('wordPopScale', val)}
               />
+              <SliderRow
+                id="slider-word-pop-spacing"
+                label="Giãn 2 bên từ đang hát (Chống sát chữ)"
+                min={0}
+                max={80}
+                step={1}
+                value={v?.wordPopSpacing ?? 10}
+                displayValue={`${v?.wordPopSpacing ?? 10}px`}
+                onChange={(val) => sv('wordPopSpacing', val)}
+              />
+              <SliderRow
+                id="slider-word-spacing"
+                label="Khoảng cách giữa các từ"
+                min={0}
+                max={50}
+                step={1}
+                value={v?.wordSpacing ?? 0}
+                displayValue={`${v?.wordSpacing ?? 0}px`}
+                onChange={(val) => sv('wordSpacing', val)}
+              />
               <small style={{ color: 'var(--text-muted)', fontSize: '11px', display: 'block', marginTop: '2px' }}>
                 Vào tab <strong>Thời Gian → Nhịp Từng Từ</strong> ở cột phải để chấm thời gian cho từng từ.
               </small>
